@@ -2,7 +2,7 @@
 
 Publicador sencillo de redes sociales: **publicar ya o programar** en varias redes, con **API REST** y **servidor MCP** para que Claude Code, Grok u otra IA publiquen por ti. Nada de analítica, equipos ni IA de contenido.
 
-Código propio: no reutiliza código de Postiz (AGPL-3.0); solo se usó como referencia de qué redes integrar.
+Código propio, escrito desde cero.
 
 ## Qué hace
 - Un solo administrador (contraseña) y panel en español.
@@ -68,14 +68,8 @@ npm run typecheck
 PORT=3000 ADMIN_PASSWORD_HASH=... npm start   # sin DATABASE_URL usa PGlite en memoria
 ~~~
 
-## Puente con Postiz
-
-Las redes que requieren apps de desarrollador aprobadas (Facebook, Instagram, Threads, TikTok, YouTube, LinkedIn, Pinterest…) se conectan en Postiz y el publicador las usa a través de la API pública de Postiz.
-
-- Variable `POSTIZ_API_KEY`: clave API de Postiz (opcional `POSTIZ_API_URL` para otra base).
-- Panel → Cuentas: cuadrícula de redes. «Conectar» pide a Postiz un enlace de conexión (`POST /integrations/connect`) con retorno a `/postiz/retorno`, que sincroniza.
-- «Sincronizar desde Postiz» importa los canales (`GET /integrations`) como cuentas con `provider = postiz` y marca `via: "postiz"`. X se omite.
-- Al crear una publicación, los destinos de Postiz se envían a Postiz (`POST /upload`, `POST /posts`, tipo `now` o `schedule`). Estados del destino: `queued` (programada en Postiz), `publishing`, `published`, `failed`. El estado se actualiza con `GET /posts`.
-- Cancelar, borrar o editar una publicación programada en Postiz la borra allí (`DELETE /posts/{id}`) y, al editar, la vuelve a crear.
-- MCP: `list_accounts` muestra `via: "postiz"`; nueva herramienta `sync_postiz`; `create_post` acepta `postiz` con ajustes por red.
-- Nota: el panel (`/app`) no cargaba porque `app.html` cerraba el script con `<\/script>`; corregido.
+## Panel
+- **Cuentas**: cuadrícula de redes con logo. Las redes con inicio de sesión propio (Facebook, Instagram, Threads, TikTok, YouTube, LinkedIn, Pinterest, Reddit) muestran «Conectar» cuando sus credenciales de app están configuradas en el servidor; si no, muestran «Próximamente» y el botón deshabilitado. Bluesky, Telegram, Discord, Mastodon, Slack, WordPress y DEV.to se conectan con su propio formulario.
+- Facebook: después de iniciar sesión se muestra la pantalla para elegir páginas y cuentas de Instagram vinculadas.
+- **Publicaciones**: lista y calendario mensual; editar o cancelar publicaciones que aún no salieron (`PATCH /api/posts/:id`).
+- **Conexión con IA**: dirección MCP, encabezado e instrucciones para Claude Code y Grok.

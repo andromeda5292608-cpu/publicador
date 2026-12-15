@@ -1,7 +1,7 @@
 (function () {
   "use strict";
   var app = document.getElementById("app");
-  var state = { view: "publicar", providers: [], accounts: [], filter: "programadas", composer: { text: "", accounts: [], media: [], mode: "ahora", when: "", tiktok: {}, editId: null }, newKey: null, postiz: null, calMonth: null, pubView: "lista", baseUrl: location.origin, role: "admin" };
+  var state = { view: "publicar", providers: [], accounts: [], filter: "programadas", composer: { text: "", accounts: [], media: [], mode: "ahora", when: "", tiktok: {}, editId: null }, newKey: null, calMonth: null, pubView: "lista", baseUrl: location.origin, role: "admin" };
 
   function h(tag, attrs) {
     var el = document.createElement(tag);
@@ -39,7 +39,7 @@
     if (!res.ok) { var err = new Error((data && data.error) || ("Error " + res.status)); err.details = data && data.details; throw err; }
     return data;
   }
-  var STATUS = { scheduled: "Programada", pending: "Pendiente", queued: "Programada en Postiz", publishing: "Publicando", published: "Publicada", partial: "Parcial", failed: "Con error", cancelled: "Cancelada", draft: "Borrador" };
+  var STATUS = { scheduled: "Programada", pending: "Pendiente", publishing: "Publicando", published: "Publicada", partial: "Parcial", failed: "Con error", cancelled: "Cancelada", };
   var LOGOS = {
     facebook: ["f", "#1877F2"], instagram: ["◎", "#E1306C"], threads: ["@", "#111"], tiktok: ["♪", "#111"], youtube: ["▶", "#FF0000"],
     linkedin: ["in", "#0A66C2"], "linkedin-page": ["in", "#0A66C2"], pinterest: ["P", "#E60023"], reddit: ["r/", "#FF4500"], bluesky: ["🦋", "#1185FE"],
@@ -56,8 +56,8 @@
     }
     return box;
   }
-  function accNet(a) { return a.via === "postiz" ? a.network : a.provider; }
-  function accNetName(a) { return a.via === "postiz" ? a.networkName : prov(a.provider).name; }
+  function accNet(a) { return a.provider; }
+  function accNetName(a) { return prov(a.provider).name; }
   function copyBtn(getText, label) {
     return h("button", { class: "btn sec small", type: "button", onclick: async function () {
       try { await navigator.clipboard.writeText(getText()); toast("Copiado"); } catch (e) { toast("No se pudo copiar; selecciona el texto y cópialo."); }
@@ -155,7 +155,7 @@
         accBox.appendChild(h("div", { class: "chip" + (on ? " on" : ""), onclick: function () {
           if (on) c.accounts = c.accounts.filter(function (x) { return x !== a.id; }); else c.accounts.push(a.id);
           drawAccounts(); updCounter(); drawTikTok();
-        } }, (on ? "✓ " : ""), logo(accNet(a), a.avatar, 24), accNetName(a) + " · " + a.name, a.via === "postiz" ? h("span", { class: "via" }, "Postiz") : null));
+        } }, (on ? "✓ " : ""), logo(accNet(a), a.avatar, 24), accNetName(a) + " · " + a.name));
       });
     }
     drawAccounts();
@@ -328,9 +328,9 @@
     ]);
   }
   function postCard(p) {
-    var hasPending = p.targets.some(function (t) { return t.status === "pending" || (t.via === "postiz" && (t.status === "queued" || t.status === "publishing")); });
+    var hasPending = p.targets.some(function (t) { return t.status === "pending"; });
     var hasFailed = p.targets.some(function (t) { return t.status === "failed"; });
-    var canEdit = !p.targets.some(function (t) { return t.status === "published" || (t.status === "publishing" && t.via !== "postiz"); }) && p.targets.some(function (t) { return ["pending", "queued", "publishing", "failed"].indexOf(t.status) >= 0; });
+    var canEdit = !p.targets.some(function (t) { return t.status === "published" || t.status === "publishing"; }) && p.targets.some(function (t) { return ["pending", "failed"].indexOf(t.status) >= 0; });
     async function act(method, url, okMsg) {
       try { await api(method, url); toast(okMsg); route(); } catch (e) { toast(e.message); }
     }
@@ -348,7 +348,7 @@
       p.text ? h("div", { class: "post-text" }, p.text.length > 400 ? p.text.slice(0, 400) + "…" : p.text) : null,
       p.media.length ? h("div", { class: "chips" }, p.media.map(function (m) { return h("a", { class: "chip", href: m.url, target: "_blank" }, m.type === "image" ? h("img", { src: m.url, alt: "" }) : "🎬", m.type === "image" ? "imagen" : "video"); })) : null,
       p.targets.map(function (t) {
-        return h("div", { class: "target" }, badge(t.status), h("strong", null, t.via === "postiz" ? "Vía Postiz" : prov(t.provider).name), h("span", null, t.account_name),
+        return h("div", { class: "target" }, badge(t.status), h("strong", null, prov(t.provider).name), h("span", null, t.account_name),
           t.url ? h("a", { href: t.url, target: "_blank" }, "Ver publicación") : null,
           t.attempts ? h("span", { class: "muted" }, "intentos: " + t.attempts) : null,
           t.next_attempt_at && t.status === "pending" && t.attempts ? h("span", { class: "muted" }, "próximo intento: " + fmt(t.next_attempt_at)) : null,
@@ -357,66 +357,44 @@
   }
 
   // ---------- cuentas ----------
-  var POSTIZ_NETS = [["facebook", "Facebook"], ["instagram", "Instagram"], ["threads", "Threads"], ["tiktok", "TikTok"], ["youtube", "YouTube"], ["linkedin", "LinkedIn"], ["linkedin-page", "LinkedIn (página)"], ["pinterest", "Pinterest"], ["reddit", "Reddit"], ["gmb", "Google Mi Negocio"]];
-  var DIRECT_NETS = [["bluesky", "Bluesky"], ["telegram", "Telegram"], ["discord", "Discord"], ["mastodon", "Mastodon"], ["slack", "Slack"], ["wordpress", "WordPress"], ["devto", "DEV.to"]];
-  async function loadPostiz() { try { state.postiz = await api("GET", "/api/postiz/status"); } catch (e) { state.postiz = { configurado: false }; } }
-  async function syncPostiz(btn) {
-    if (btn) { btn.disabled = true; btn.textContent = "Sincronizando…"; }
-    try { var r = await api("POST", "/api/postiz/sync"); toast("Postiz: " + r.agregadas + " nuevas, " + r.actualizadas + " actualizadas, " + r.quitadas + " quitadas"); route(); }
-    catch (e) { toast(e.message); if (btn) { btn.disabled = false; btn.textContent = "Sincronizar desde Postiz"; } }
-  }
-  async function connectViaPostiz(net, name, btn) {
-    if (btn) { btn.disabled = true; btn.textContent = "Abriendo…"; }
-    try {
-      var r = await api("POST", "/api/postiz/connect", { network: net });
-      toast("Te llevamos a iniciar sesión en " + name + "…");
-      location.href = r.url;
-    } catch (e) {
-      toast(e.message + " Puedes conectar la red en Postiz y luego sincronizar.");
-      if (btn) { btn.disabled = false; btn.textContent = "Conectar"; }
-    }
-  }
+  var NET_ORDER = ["facebook", "instagram", "threads", "tiktok", "youtube", "linkedin", "pinterest", "reddit", "bluesky", "telegram", "discord", "mastodon", "slack", "wordpress", "devto"];
+  function netLabel(p) { return ({ facebook: "Facebook", instagram: "Instagram", threads: "Threads", tiktok: "TikTok", youtube: "YouTube", linkedin: "LinkedIn", pinterest: "Pinterest", reddit: "Reddit", bluesky: "Bluesky", telegram: "Telegram", discord: "Discord", mastodon: "Mastodon", slack: "Slack", wordpress: "WordPress", devto: "DEV.to" })[p.id] || p.name; }
+  function isReady(p) { return p.kind !== "oauth" || p.configured; }
   async function viewCuentas() {
     await loadBase();
-    await loadPostiz();
-    var pz = state.postiz || {};
     var selected = null;
     var detail = h("div");
     var form = h("div");
-    function tile(net, name, kind) {
-      var mine = state.accounts.filter(function (a) { return accNet(a) === net; });
-      var el = h("button", { class: "nettile", type: "button", onclick: function () { selected = { net: net, name: name, kind: kind }; drawDetail(); } },
-        logo(net, null, 46), h("div", { class: "netname" }, name),
-        mine.length ? h("div", { class: "netcount" }, "✓ " + mine.length + (mine.length > 1 ? " conectadas" : " conectada")) : h("div", { class: "muted", style: "font-size:12px" }, "Sin conectar"));
-      return el;
+    var nets = state.providers.filter(function (p) { return p.id !== "prueba"; }).sort(function (a, b) {
+      var ia = NET_ORDER.indexOf(a.id), ib = NET_ORDER.indexOf(b.id);
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+    });
+    function tile(p) {
+      var mine = state.accounts.filter(function (a) { return a.provider === p.id; });
+      var ready = isReady(p);
+      return h("button", { class: "nettile" + (ready ? "" : " soon"), type: "button", onclick: function () { selected = p; drawDetail(); } },
+        logo(p.id, null, 46), h("div", { class: "netname" }, netLabel(p)),
+        mine.length ? h("div", { class: "netcount" }, "✓ " + mine.length + (mine.length > 1 ? " conectadas" : " conectada"))
+          : ready ? h("div", { class: "muted", style: "font-size:12px" }, "Sin conectar") : h("span", { class: "badge b-soon" }, "Próximamente"));
     }
     function drawDetail() {
       detail.innerHTML = "";
       if (!selected) return;
-      var s = selected;
+      var p = selected;
+      var ready = isReady(p);
       var body;
-      if (s.kind === "postiz") {
-        body = pz.configurado
-          ? [h("p", { class: "muted" }, "Pulsa «Conectar», inicia sesión en " + s.name + " y acepta. Volverás aquí y la cuenta aparecerá sola."),
-             h("button", { class: "btn", onclick: function (e) { connectViaPostiz(s.net, s.name, e.target); } }, "Conectar " + s.name)]
-          : [h("p", { class: "muted" }, "Postiz no está configurado en el servidor.")];
-        var nativeP = state.providers.find(function (x) { return x.id === s.net; });
-        if (s.net === "facebook" && nativeP && nativeP.kind === "oauth" && nativeP.configured) {
-          body = body.concat([h("p", { class: "muted", style: "margin-top:10px" }, "O inicia sesión con Facebook directamente: después podrás elegir qué páginas y cuentas de Instagram agregar."),
-            h("a", { class: "btn sec", href: "/oauth/start/facebook", style: "text-decoration:none" }, "Iniciar sesión con Facebook")]);
-        }
+      if (!ready) {
+        body = [h("p", { class: "muted" }, netLabel(p) + " estará disponible próximamente. Estamos terminando la revisión de la conexión con " + netLabel(p) + "."),
+          h("button", { class: "btn", disabled: true }, "Conectar")];
+      } else if (p.kind === "oauth") {
+        body = [h("p", { class: "muted" }, "Pulsa «Conectar», inicia sesión en " + netLabel(p) + " y acepta." + (p.id === "facebook" ? " Después podrás elegir qué páginas y cuentas de Instagram agregar." : "")),
+          h("a", { class: "btn", href: "/oauth/start/" + p.id, style: "text-decoration:none" }, "Conectar " + netLabel(p))];
       } else {
-        var p = prov(s.net);
-        body = [
-          h("p", { class: "muted" }, "Puedes conectarla iniciando sesión a través de Postiz, o con tu propia conexión directa."),
-          pz.configurado ? h("button", { class: "btn", onclick: function (e) { connectViaPostiz(s.net, s.name, e.target); } }, "Conectar con inicio de sesión") : null,
-          h("details", { style: "margin-top:10px" }, h("summary", { class: "muted" }, "Conexión directa (avanzado)"),
-            h("p", { class: "muted" }, p.help),
-            h("button", { class: "btn sec small", onclick: function () { showForm(p); } }, "Usar conexión directa")),
-        ];
+        body = [h("p", { class: "muted" }, p.help), h("button", { class: "btn", onclick: function () { showForm(p); } }, "Conectar " + netLabel(p))];
       }
       detail.appendChild(h("div", { class: "card", style: "border-color:var(--cyan)" },
-        h("div", { class: "row" }, logo(s.net, null, 40), h("h2", { style: "margin:0;flex:1" }, s.name), h("button", { class: "btn sec small", onclick: function () { selected = null; drawDetail(); } }, "Cerrar")),
+        h("div", { class: "row" }, logo(p.id, null, 40), h("h2", { style: "margin:0;flex:1" }, netLabel(p)), !ready ? h("span", { class: "badge b-soon" }, "En revisión") : null,
+          h("button", { class: "btn sec small", onclick: function () { selected = null; drawDetail(); } }, "Cerrar")),
         body));
       detail.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
@@ -425,7 +403,7 @@
       var inputs = {};
       var err = h("div");
       form.appendChild(h("div", { class: "card", style: "border-color:var(--cyan)" },
-        h("h2", { style: "margin-top:0" }, "Conexión directa: " + p.name), h("p", { class: "muted" }, p.help),
+        h("h2", { style: "margin-top:0" }, "Conectar " + p.name), h("p", { class: "muted" }, p.help),
         p.fields.map(function (f) { inputs[f.key] = h("input", { type: f.type === "password" ? "password" : "text", placeholder: f.placeholder || "" }); return [h("label", null, f.label), inputs[f.key]]; }),
         h("div", { class: "row", style: "margin-top:14px" },
           h("button", { class: "btn", onclick: async function (e) {
@@ -440,49 +418,34 @@
     var connected = state.accounts.map(function (a) {
       var p = prov(a.provider);
       var settingsForm = null;
-      var fields = (p.settingsFields || []).slice();
-      if (a.via === "postiz" && a.network === "pinterest") fields.push({ key: "board", label: "Id del tablero de Pinterest" });
-      if (a.via === "postiz" && (a.network === "discord" || a.network === "slack")) fields.push({ key: "channel", label: "Id del canal" });
-      if (a.via === "postiz" && a.network === "reddit") fields.push({ key: "subreddit", label: "Subreddit por defecto" });
-      if (fields.length) {
+      if (p.settingsFields && p.settingsFields.length) {
         var inputs = {};
-        settingsForm = h("div", { class: "row", style: "margin-top:8px" }, fields.map(function (f) {
+        settingsForm = h("div", { class: "row", style: "margin-top:8px" }, p.settingsFields.map(function (f) {
           inputs[f.key] = h("input", { placeholder: f.label, value: (a.settings && a.settings[f.key]) || "" });
           return h("div", { style: "flex:1;min-width:180px" }, h("label", null, f.label), inputs[f.key]);
         }), h("button", { class: "btn sec small", style: "align-self:flex-end", onclick: async function () {
-          var st = {}; Object.keys(inputs).forEach(function (k) { st[k] = inputs[k].value.trim(); });
-          try { await api("PATCH", "/api/accounts/" + a.id, { settings: st }); toast("Guardado"); } catch (e) { toast(e.message); }
+          var s = {}; Object.keys(inputs).forEach(function (k) { s[k] = inputs[k].value.trim(); });
+          try { await api("PATCH", "/api/accounts/" + a.id, { settings: s }); toast("Guardado"); } catch (e) { toast(e.message); }
         } }, "Guardar"));
       }
-      return h("div", { class: "card" }, h("div", { class: "row" }, logo(accNet(a), a.avatar, 36), h("strong", null, accNetName(a)), h("span", null, a.name),
-        a.via === "postiz" ? h("span", { class: "via" }, "vía Postiz") : null,
-        a.disabled ? h("span", { class: "badge b-failed" }, "desactivada en Postiz") : null,
-        h("span", { class: "muted" }, a.handle || ""), h("span", { style: "flex:1" }),
-        a.via === "postiz"
-          ? h("a", { class: "btn sec small", href: "https://platform.postiz.com", target: "_blank", rel: "noopener", style: "text-decoration:none" }, "Administrar en Postiz")
-          : h("button", { class: "btn danger small", onclick: async function () { if (!confirm("¿Desconectar " + a.name + "?")) return; await api("DELETE", "/api/accounts/" + a.id); toast("Desconectada"); route(); } }, "Desconectar")), settingsForm);
+      return h("div", { class: "card" }, h("div", { class: "row" }, logo(a.provider, null, 36), h("strong", null, p.name), h("span", null, a.name), h("span", { class: "muted" }, a.handle || ""), h("span", { class: "muted" }, "id: " + a.id), h("span", { style: "flex:1" }),
+        h("button", { class: "btn danger small", onclick: async function () { if (!confirm("¿Desconectar " + a.name + "?")) return; await api("DELETE", "/api/accounts/" + a.id); toast("Desconectada"); route(); } }, "Desconectar")), settingsForm);
     });
-    var other = state.providers.filter(function (p) { return p.id === "prueba" && state.role !== "reviewer"; });
+    var prueba = state.providers.filter(function (p) { return p.id === "prueba" && state.role !== "reviewer"; });
     shell([
       h("h1", null, "Cuentas"),
       h("div", { class: "card" },
         h("h2", { style: "margin-top:0" }, "Conecta tus redes"),
-        h("p", { class: "muted" }, "Toca una red y luego «Conectar». Solo tienes que iniciar sesión en la red y aceptar; no necesitas claves ni configuraciones."),
-        h("div", { class: "netgrid" }, POSTIZ_NETS.map(function (n) { return tile(n[0], n[1], "postiz"); }), DIRECT_NETS.map(function (n) { return tile(n[0], n[1], "direct"); })),
+        h("p", { class: "muted" }, "Toca una red y luego «Conectar». Las redes marcadas «Próximamente» estarán disponibles cuando termine su revisión."),
+        h("div", { class: "netgrid" }, nets.map(tile)),
         detail),
-      h("div", { class: "card" },
-        h("div", { class: "row" }, h("h2", { style: "margin:0;flex:1" }, "Redes conectadas en Postiz"),
-          h("button", { class: "btn small", onclick: function (e) { syncPostiz(e.target); } }, "Sincronizar desde Postiz"),
-          h("a", { class: "btn sec small", href: "https://platform.postiz.com", target: "_blank", rel: "noopener", style: "text-decoration:none", onclick: function () { awaitingPostiz = true; } }, "Abrir Postiz")),
-        h("p", { class: "muted" }, "Las redes que conectas con los botones de arriba quedan en tu cuenta de Postiz, que ya tiene los permisos aprobados de cada red. El publicador las trae solo y publica a través de Postiz. Si conectas o quitas una red directamente en Postiz, pulsa «Sincronizar desde Postiz»."),
-        pz.ultima_sincronizacion ? h("p", { class: "muted" }, "Última sincronización: " + fmt(pz.ultima_sincronizacion)) : null,
-        pz.ultimo_error ? h("div", { class: "errors" }, "Postiz: " + pz.ultimo_error) : null),
+      form,
       h("h2", null, "Cuentas conectadas"),
       connected.length ? connected : h("div", { class: "card muted" }, "Todavía no hay cuentas conectadas."),
-      form,
-      other.length ? h("details", null, h("summary", { class: "muted" }, "Cuenta de prueba (simulada)"), other.map(function (p) { return h("button", { class: "btn sec small", onclick: function () { showForm(p); } }, "Agregar cuenta de prueba"); })) : null,
+      prueba.length ? h("details", null, h("summary", { class: "muted" }, "Cuenta de prueba (simulada)"), prueba.map(function (p) { return h("button", { class: "btn sec small", onclick: function () { showForm(p); } }, "Agregar cuenta de prueba"); })) : null,
     ]);
   }
+
 
   // ---------- elegir páginas de Facebook ----------
   async function viewElegirPaginas(sel) {
@@ -554,7 +517,7 @@
         h("div", { class: "row" }, h("pre", { style: "flex:1;margin:0" }, claudeCmd), copyBtn(function () { return claudeCmd; })),
         h("label", null, "Grok y otras IA con conectores MCP remotos:"),
         h("p", { class: "muted" }, "Agrega un conector MCP personalizado con la dirección de arriba y el encabezado Authorization: Bearer TU_CLAVE. Si solo acepta una URL, usa ", h("code", null, mcpUrl + "?api_key=TU_CLAVE"), "."),
-        h("p", { class: "muted" }, "Herramientas: list_accounts, sync_postiz, create_post, list_posts, get_post, cancel_post, upload_media.")),
+        h("p", { class: "muted" }, "Herramientas: list_accounts, create_post, list_posts, get_post, cancel_post, upload_media.")),
       h("div", { class: "card" },
         h("h2", { style: "margin-top:0" }, "Claves del publicador"),
         h("p", { class: "muted" }, "Esta clave solo sirve para conectar IA externas. Por seguridad no se puede volver a ver después de crearla; si la pierdes, crea otra y revoca la anterior."),
@@ -586,14 +549,6 @@
         h("button", { class: "btn sec", onclick: async function () { await api("POST", "/api/logout"); renderLogin(); } }, "Cerrar sesión")),
     ]);
   }
-
-  var awaitingPostiz = false;
-  document.addEventListener("visibilitychange", function () {
-    if (document.visibilityState === "visible" && awaitingPostiz) {
-      awaitingPostiz = false;
-      api("POST", "/api/postiz/sync").then(function () { toast("Cuentas sincronizadas desde Postiz"); if (state.view === "cuentas") route(); }).catch(function (e) { toast(e.message); });
-    }
-  });
 
   async function boot() {
     var me = await (await fetch("/api/me", { credentials: "same-origin" })).json();

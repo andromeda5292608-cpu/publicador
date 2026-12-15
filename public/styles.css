@@ -89,3 +89,5 @@ summary { cursor:pointer; }
 .pagerow { display:flex; align-items:center; gap:10px; padding:8px 0; cursor:pointer; color:var(--text); margin:0; font-size:15px; }
 .pagerow + .pagerow { border-top:1px dashed var(--line); }
 .pagerow.off { opacity:.55; cursor:default; }
+.b-soon { color:var(--warn); border-color:#5a4210; font-size:11px; }
+.nettile.soon .netlogo { opacity:.6; }

@@ -37,15 +37,11 @@ export class Scheduler {
         "order by coalesce(t.next_attempt_at, p.scheduled_at) limit 25) and status='pending' returning *",
       [now],
     );
-    await db.query("update post_targets set status='pending' where status='publishing' and provider='postiz' and remote_id is null");
     const touched = new Set<string>();
     for (const t of claimed) {
       touched.add(t.post_id);
-      if (t.provider === "postiz") continue; // las cuentas de Postiz las entrega el puente
       await this.publishTarget(t, now);
     }
-    await this.svc.postiz.dispatchPending().catch((e) => console.error("Puente Postiz:", e?.message || e));
-    await this.svc.postiz.refreshStatuses(true).catch(() => {});
     for (const id of touched) await this.svc.refreshPostStatus(id);
     return { processed: claimed.length };
   }

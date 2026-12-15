@@ -98,7 +98,7 @@ test("Facebook: tras iniciar sesión se muestra la selección y solo se guardan 
   const cb = await realFetch(base + "/oauth/callback/facebook?code=CODE&state=" + state, { headers: { cookie }, redirect: "manual" });
   const loc = cb.headers.get("location")!;
   assert.match(loc, /^\/app#elegir-paginas\?sel=sel_/);
-  assert.equal((await ctx.svc.listAccounts({ sync: false })).filter((a: any) => a.provider === "facebook").length, 0, "todavía no se guarda nada");
+  assert.equal((await ctx.svc.listAccounts()).filter((a: any) => a.provider === "facebook").length, 0, "todavía no se guarda nada");
   const sel = new URLSearchParams(loc.split("?")[1]).get("sel")!;
 
   const list = await realFetch(base + "/api/meta/pages/" + sel, { headers: { cookie } });
@@ -113,13 +113,13 @@ test("Facebook: tras iniciar sesión se muestra la selección y solo se guardan 
   const saved: any = await save.json();
   assert.deepEqual(saved.facebook.sort(), ["Página Cuatro", "Página Uno"]);
   assert.deepEqual(saved.instagram, ["ig_cinco"]);
-  const accs = await ctx.svc.listAccounts({ sync: false });
+  const accs = await ctx.svc.listAccounts();
   const p4 = accs.find((a: any) => a.provider === "facebook" && a.name === "Página Cuatro");
-  const s4 = await ctx.svc.accountSecrets(p4.id);
+  const s4: any = await ctx.svc.accountSecrets(p4!.id);
   assert.equal(s4!.credentials.pageToken, "T4");
   assert.equal(s4!.credentials.pageId, "p4");
   const ig = accs.find((a: any) => a.provider === "instagram");
-  const si = await ctx.svc.accountSecrets(ig.id);
+  const si: any = await ctx.svc.accountSecrets(ig!.id);
   assert.equal(si!.credentials.igUserId, "ig5");
   assert.equal(si!.credentials.pageToken, "T5");
   assert.ok(!accs.some((a: any) => a.name === "Página Dos"));
