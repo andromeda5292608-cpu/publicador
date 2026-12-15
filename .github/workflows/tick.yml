@@ -1,0 +1,16 @@
+name: Publicar programados
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch: {}
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Despertar el publicador y publicar lo pendiente
+        env:
+          URL: ${{ secrets.PUBLICADOR_URL }}
+          SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          curl -fsS --retry 3 --retry-delay 20 --max-time 120 -X POST -H "x-cron-secret: $SECRET" "$URL/api/cron/tick"
