@@ -58,7 +58,7 @@ export class Scheduler {
       const media = typeof post.media === "string" ? JSON.parse(post.media) : post.media;
       const result = await withTimeout(provider.publish({
         text: post.text, media, credentials: acc.credentials, settings: acc.settings,
-        idempotencyKey: t.id, fetchMedia: (m) => this.svc.fetchMedia(m), env: this.svc.cfg.env,
+        idempotencyKey: t.id, options: (typeof post.options === "string" ? JSON.parse(post.options) : post.options) || {}, fetchMedia: (m) => this.svc.fetchMedia(m), env: this.svc.cfg.env,
       }), PUBLISH_TIMEOUT_MS);
       if (result.credentials) await this.svc.updateAccountCredentials(t.account_id, result.credentials);
       await db.query("update post_targets set status='published', published_at=now(), remote_id=$2, remote_url=$3, last_error=null, next_attempt_at=null where id=$1", [t.id, result.id || null, result.url || null]);

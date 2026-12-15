@@ -35,9 +35,10 @@ export const facebookProvider: Provider = {
     const g = "https://graph.facebook.com/" + V(env);
     const short = await api("Facebook token", g + "/oauth/access_token?" + q({ client_id: e.META_APP_ID, client_secret: e.META_APP_SECRET, redirect_uri: redirectUri, code }));
     const long = await api("Facebook token largo", g + "/oauth/access_token?" + q({ grant_type: "fb_exchange_token", client_id: e.META_APP_ID, client_secret: e.META_APP_SECRET, fb_exchange_token: short.access_token }));
+    const me = await api("Facebook usuario", g + "/me?" + q({ fields: "id", access_token: long.access_token }));
     const pages = await api("Facebook páginas", g + "/me/accounts?" + q({ fields: "id,name,access_token,username", limit: "100", access_token: long.access_token }));
     if (!pages.data?.length) throw new ProviderError("No encontré páginas de Facebook administradas por esta cuenta");
-    return pages.data.map((p: any) => ({ name: p.name, handle: p.username ? "@" + p.username : p.id, credentials: { pageId: p.id, pageToken: p.access_token } }));
+    return pages.data.map((p: any) => ({ name: p.name, handle: p.username ? "@" + p.username : p.id, credentials: { pageId: p.id, pageToken: p.access_token, fbUserId: me.id } }));
   },
   async publish({ text, media, credentials, env }) {
     const g = "https://graph.facebook.com/" + V(env);

@@ -33,6 +33,8 @@ const SCHEMA = [
   "create table if not exists post_targets (id text primary key, post_id text not null references posts(id) on delete cascade, account_id text not null, provider text not null, account_name text not null, status text not null, attempts integer not null default 0, next_attempt_at timestamptz, claimed_at timestamptz, last_error text, remote_id text, remote_url text, published_at timestamptz)",
   "create index if not exists post_targets_status on post_targets(status, next_attempt_at)",
   "create index if not exists posts_sched on posts(status, scheduled_at)",
+  "alter table posts add column if not exists options jsonb not null default '{}'",
+  "create table if not exists data_deletion_requests (code text primary key, provider text not null, deleted integer not null default 0, created_at timestamptz not null default now())",
   "create table if not exists oauth_states (state text primary key, provider text not null, data text, created_at timestamptz not null default now())",
 ];
 

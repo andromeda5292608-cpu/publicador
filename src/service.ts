@@ -27,6 +27,7 @@ export interface CreatePostInput {
   media?: (MediaInput | string)[];
   scheduledAt?: string | null;
   source?: string;
+  options?: Record<string, any>;
 }
 
 const VIDEO_EXT = /\.(mp4|mov|m4v|webm|avi|mkv)(\?|#|$)/i;
@@ -71,7 +72,8 @@ export class Service {
   async adminPasswordHash(): Promise<string | undefined> {
     return (await this.getSetting("admin_password_hash")) || this.cfg.adminPasswordHash;
   }
-  async sessionVersion(): Promise<string> {
+  async sessionVersion(role = "admin"): Promise<string> {
+    if (role === "reviewer") return sha256("revisor:" + (this.cfg.reviewerPasswordHash || "sin-clave")).slice(0, 12);
     return sha256((await this.adminPasswordHash()) || "sin-clave").slice(0, 12);
   }
 
@@ -166,6 +168,27 @@ export class Service {
     await this.db.query("update accounts set credentials=$2 where id=$1", [id, encrypt(this.cfg.encryptionKey, JSON.stringify({ credentials: s.credentials, settings: merged }))]);
     return this.publicAccount((await this.db.query("select * from accounts where id=$1", [id]))[0]);
   }
+  // Solicitud de borrado de Meta: elimina las cuentas de ese usuario y devuelve un código de confirmación.
+  async deleteMetaUser(userId: string, provider: string): Promise<{ code: string; deleted: number }> {
+    const rows = await this.db.query("select id, provider, credentials from accounts where provider in ('facebook','instagram','threads')");
+    let deleted = 0;
+    for (const r of rows) {
+      let c: any = {};
+      try { c = JSON.parse(decrypt(this.cfg.encryptionKey, r.credentials)).credentials || {}; } catch { continue; }
+      if ([c.fbUserId, c.igUserId, c.userId].map((x) => (x === undefined ? undefined : String(x))).includes(String(userId))) {
+        await this.db.query("delete from accounts where id=$1", [r.id]);
+        deleted++;
+      }
+    }
+    const code = newId("del_");
+    await this.db.query("insert into data_deletion_requests (code, provider, deleted) values ($1,$2,$3)", [code, provider, deleted]);
+    return { code, deleted };
+  }
+  async deletionStatus(code: string) {
+    const r = await this.db.query("select code, provider, deleted, created_at from data_deletion_requests where code=$1", [code]);
+    return r[0] || null;
+  }
+
   async deleteAccount(id: string) {
     await this.db.query("delete from accounts where id=$1", [id]);
   }
@@ -268,6 +291,9 @@ export class Service {
     if (missing.length) throw new UserError("Cuentas no encontradas: " + missing.join(", "));
     const media = await this.resolveMedia(input.media || []);
     const errors = this.validate(text, media, accounts);
+    const options = input.options && typeof input.options === "object" ? input.options : {};
+    const tk = options.tiktok;
+    if (tk && tk.brand_content && tk.privacy_level === "SELF_ONLY") errors.push("TikTok: el contenido de marca (branded content) no puede ser privado.");
     if (errors.length) throw new UserError("La publicación no cumple los requisitos", 400, errors);
     const now = new Date();
     let when: Date;
@@ -275,7 +301,7 @@ export class Service {
     if (when.getTime() > now.getTime() + 366 * 86400000) throw new UserError("Solo se puede programar hasta un año adelante.");
     if (when.getTime() < now.getTime()) when = now;
     const postId = newId("post_");
-    await this.db.query("insert into posts (id,text,media,scheduled_at,status,source) values ($1,$2,$3,$4,'scheduled',$5)", [postId, text, JSON.stringify(media), when, input.source || "ui"]);
+    await this.db.query("insert into posts (id,text,media,scheduled_at,status,source,options) values ($1,$2,$3,$4,'scheduled',$5,$6)", [postId, text, JSON.stringify(media), when, input.source || "ui", JSON.stringify(options)]);
     for (const a of accounts) {
       await this.db.query("insert into post_targets (id,post_id,account_id,provider,account_name,status) values ($1,$2,$3,$4,$5,'pending')", [newId("tgt_"), postId, a.id, a.provider, a.name]);
     }
@@ -286,6 +312,7 @@ export class Service {
     return {
       id: p.id, text: p.text, media: typeof p.media === "string" ? JSON.parse(p.media) : p.media,
       status: p.status, source: p.source,
+      options: (typeof p.options === "string" ? JSON.parse(p.options) : p.options) || {},
       scheduled_at: new Date(p.scheduled_at).toISOString(), scheduled_at_bogota: formatBogota(p.scheduled_at),
       created_at: new Date(p.created_at).toISOString(),
       targets: targets.map((t) => ({

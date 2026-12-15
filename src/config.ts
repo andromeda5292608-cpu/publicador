@@ -6,6 +6,8 @@ export interface Config {
   sessionSecret: string;
   encryptionKey: string;
   adminPasswordHash?: string;
+  reviewerPasswordHash?: string;
+  contactEmail: string;
   bootstrapApiKeyHash?: string;
   cronSecret?: string;
   schedulerIntervalMs: number;
@@ -28,6 +30,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     sessionSecret: sessionSecret || "dev-session-secret",
     encryptionKey: encryptionKey || "dev-encryption-key",
     adminPasswordHash: env.ADMIN_PASSWORD_HASH || undefined,
+    reviewerPasswordHash: env.REVIEWER_PASSWORD_HASH || undefined,
+    contactEmail: env.CONTACT_EMAIL || "andromeda5292608@gmail.com",
     bootstrapApiKeyHash: env.BOOTSTRAP_API_KEY_HASH || undefined,
     cronSecret: env.CRON_SECRET || undefined,
     schedulerIntervalMs: Number(env.SCHEDULER_INTERVAL_MS || 20000),

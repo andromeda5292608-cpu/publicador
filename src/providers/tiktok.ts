@@ -19,6 +19,14 @@ export function chunkPlan(size: number): { chunkSize: number; count: number } {
   return { chunkSize, count: Math.floor(size / chunkSize) };
 }
 
+// Información del creador (apodo, opciones de privacidad, límites) que TikTok exige mostrar antes de publicar.
+export async function tiktokCreatorInfo(credentials: any, env: Record<string, string | undefined>) {
+  const fresh = await refresh(credentials, env);
+  const c = fresh || credentials;
+  const info = await api("TikTok creador", API + "/post/publish/creator_info/query/", { method: "POST", headers: { authorization: "Bearer " + c.accessToken, "content-type": "application/json; charset=UTF-8" }, body: "{}" });
+  return { info: info.data || {}, fresh };
+}
+
 export const tiktokProvider: Provider = {
   id: "tiktok",
   name: "TikTok",
@@ -29,7 +37,7 @@ export const tiktokProvider: Provider = {
   limits: { requiresVideo: true, maxMedia: 1, maxChars: 2200 },
   authUrl({ redirectUri, state, env }) {
     const e = requireEnv(env, ["TIKTOK_CLIENT_KEY"]);
-    return "https://www.tiktok.com/v2/auth/authorize/?" + new URLSearchParams({ client_key: e.TIKTOK_CLIENT_KEY, scope: "user.info.basic,video.publish,video.upload", response_type: "code", redirect_uri: redirectUri, state }).toString();
+    return "https://www.tiktok.com/v2/auth/authorize/?" + new URLSearchParams({ client_key: e.TIKTOK_CLIENT_KEY, scope: "user.info.basic,video.publish", response_type: "code", redirect_uri: redirectUri, state }).toString();
   },
   async callback(code, { redirectUri, env }) {
     const e = requireEnv(env, ["TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET"]);
@@ -39,21 +47,23 @@ export const tiktokProvider: Provider = {
     const user = u.data?.user || {};
     return [{ name: user.display_name || "TikTok", handle: user.open_id, credentials: { openId: t.open_id, accessToken: t.access_token, refreshToken: t.refresh_token, expiresAt: Date.now() + (t.expires_in || 86400) * 1000 } }];
   },
-  async publish({ text, media, credentials, fetchMedia, env }) {
+  async publish({ text, media, credentials, fetchMedia, env, options: postOptions }) {
     const video = media.find((m) => m.type === "video");
     if (!video || media.length !== 1) throw new ProviderError("TikTok necesita exactamente un video");
+    const o = (postOptions && postOptions.tiktok) || {};
     const fresh = await refresh(credentials, env);
     const c = fresh || credentials;
     const auth = { authorization: "Bearer " + c.accessToken, "content-type": "application/json; charset=UTF-8" };
     const info = await api("TikTok creador", API + "/post/publish/creator_info/query/", { method: "POST", headers: auth, body: "{}" });
     const options: string[] = info.data?.privacy_level_options || [];
-    const wanted = env.TIKTOK_PRIVACY || "PUBLIC_TO_EVERYONE";
+    const wanted = o.privacy_level || env.TIKTOK_PRIVACY || "PUBLIC_TO_EVERYONE";
+    if (o.privacy_level && !options.includes(o.privacy_level)) throw new ProviderError("TikTok: la privacidad elegida ya no está disponible para esta cuenta");
     const privacy = options.includes(wanted) ? wanted : options.includes("SELF_ONLY") ? "SELF_ONLY" : options[0] || "SELF_ONLY";
     const f = await fetchMedia(video);
     const plan = chunkPlan(f.data.length);
     const init = await api("TikTok iniciar", API + "/post/publish/video/init/", {
       method: "POST", headers: auth,
-      body: JSON.stringify({ post_info: { title: text.slice(0, 2200), privacy_level: privacy, disable_comment: false, disable_duet: false, disable_stitch: false }, source_info: { source: "FILE_UPLOAD", video_size: f.data.length, chunk_size: plan.chunkSize, total_chunk_count: plan.count } }),
+      body: JSON.stringify({ post_info: { title: text.slice(0, 2200), privacy_level: privacy, disable_comment: o.allow_comment === false || !!info.data?.comment_disabled, disable_duet: o.allow_duet === false || !!info.data?.duet_disabled, disable_stitch: o.allow_stitch === false || !!info.data?.stitch_disabled, brand_content_toggle: !!o.brand_content, brand_organic_toggle: !!o.brand_organic }, source_info: { source: "FILE_UPLOAD", video_size: f.data.length, chunk_size: plan.chunkSize, total_chunk_count: plan.count } }),
     });
     const uploadUrl = init.data?.upload_url;
     const publishId = init.data?.publish_id;

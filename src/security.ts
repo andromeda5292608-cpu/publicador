@@ -38,10 +38,24 @@ export function safeEqual(a: string, b: string): boolean {
 }
 
 // Sesión firmada (sin estado). v = huella de la contraseña: si cambia la contraseña, las sesiones viejas dejan de valer.
-export function signSession(secret: string, version: string, ttlMs = 1000 * 60 * 60 * 24 * 14, now = Date.now()): string {
-  const payload = b64u(Buffer.from(JSON.stringify({ exp: now + ttlMs, v: version })));
+export function signSession(secret: string, version: string, ttlMs = 1000 * 60 * 60 * 24 * 14, now = Date.now(), role = "admin"): string {
+  const payload = b64u(Buffer.from(JSON.stringify({ exp: now + ttlMs, v: version, r: role })));
   const sig = b64u(crypto.createHmac("sha256", secret).update(payload).digest());
   return payload + "." + sig;
+}
+
+// Devuelve el contenido de la sesión si la firma es válida y no venció.
+export function readSession(secret: string, token: string | undefined, now = Date.now()): { exp: number; v: string; r?: string } | null {
+  if (!token || !token.includes(".")) return null;
+  const [payload, sig] = token.split(".");
+  const expected = b64u(crypto.createHmac("sha256", secret).update(payload).digest());
+  if (!safeEqual(sig, expected)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString());
+    return typeof data.exp === "number" && data.exp > now ? data : null;
+  } catch {
+    return null;
+  }
 }
 
 export function verifySession(secret: string, token: string | undefined, version: string, now = Date.now()): boolean {

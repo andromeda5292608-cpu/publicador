@@ -19,6 +19,7 @@ export interface PublishInput {
   credentials: any;
   settings: Record<string, string>;
   idempotencyKey: string;
+  options?: Record<string, any>; // opciones de la publicación por red (p. ej. options.tiktok)
   fetchMedia: (m: MediaItem) => Promise<MediaFile>;
   env: Record<string, string | undefined>;
 }

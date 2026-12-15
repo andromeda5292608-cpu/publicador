@@ -1,7 +1,7 @@
 (function () {
   "use strict";
   var app = document.getElementById("app");
-  var state = { view: "publicar", providers: [], accounts: [], filter: "programadas", composer: { text: "", accounts: [], media: [], mode: "ahora", when: "" }, newKey: null, baseUrl: location.origin };
+  var state = { view: "publicar", providers: [], accounts: [], filter: "programadas", composer: { text: "", accounts: [], media: [], mode: "ahora", when: "", tiktok: {} }, newKey: null, baseUrl: location.origin, role: "admin" };
 
   function h(tag, attrs) {
     var el = document.createElement(tag);
@@ -53,14 +53,15 @@
     var err = h("div");
     async function go(e) {
       e.preventDefault(); err.innerHTML = "";
-      try { await api("POST", "/api/login", { password: pw.value }); boot(); }
+      try { await api("POST", "/api/login", { password: pw.value }); location.hash = ""; boot(); }
       catch (x) { err.appendChild(h("div", { class: "errors" }, x.message)); }
     }
     app.appendChild(h("div", { class: "login card" },
       h("div", { class: "logo" }, "EI"),
       h("h1", null, "Publicador"),
       h("p", { class: "muted" }, "Empresa Inteligente · publica y programa en tus redes"),
-      h("form", { onsubmit: go }, pw, h("div", { style: "height:12px" }), h("button", { class: "btn", type: "submit", style: "width:100%" }, "Entrar"), err)));
+      h("form", { onsubmit: go }, pw, h("div", { style: "height:12px" }), h("button", { class: "btn", type: "submit", style: "width:100%" }, "Entrar / Sign in"), err),
+      h("p", { class: "muted", style: "margin-top:16px" }, h("a", { href: "/" }, "Inicio"), " · ", h("a", { href: "/privacidad" }, "Privacidad / Privacy"), " · ", h("a", { href: "/terminos" }, "Términos / Terms"), " · ", h("a", { href: "/borrar-datos" }, "Borrar datos"))));
   }
 
   // ---------- estructura ----------
@@ -70,14 +71,15 @@
     app.appendChild(h("header", null,
       h("div", { class: "logo" }, "EI"),
       h("div", { class: "brand" }, "Publicador", h("small", null, "Empresa Inteligente")),
-      h("nav", null, VIEWS.map(function (v) { return h("button", { class: state.view === v[0] ? "active" : "", onclick: function () { go(v[0]); } }, v[1]); }))));
-    app.appendChild(h("main", null, content));
+      h("nav", null, views().map(function (v) { return h("button", { class: state.view === v[0] ? "active" : "", onclick: function () { go(v[0]); } }, v[1]); }))));
+    app.appendChild(h("main", null, content, h("p", { class: "muted", style: "margin-top:30px;text-align:center" }, (state.role === "reviewer" ? "Sesión de revisor / Reviewer session · " : ""), h("a", { href: "/privacidad" }, "Privacidad / Privacy"), " · ", h("a", { href: "/terminos" }, "Términos / Terms"), " · ", h("a", { href: "/borrar-datos" }, "Borrar datos / Data deletion"))));
   }
+  function views() { return state.role === "reviewer" ? VIEWS.filter(function (v) { return v[0] !== "ia"; }) : VIEWS; }
   function go(view) { location.hash = view; }
   async function route() {
     var hash = location.hash.replace(/^#/, "");
     var parts = hash.split("?");
-    state.view = VIEWS.some(function (v) { return v[0] === parts[0]; }) ? parts[0] : "publicar";
+    state.view = views().some(function (v) { return v[0] === parts[0]; }) ? parts[0] : "publicar";
     if (parts[1]) {
       var q = new URLSearchParams(parts[1]);
       if (q.get("ok")) toast(q.get("ok"));
@@ -124,11 +126,47 @@
         var on = c.accounts.indexOf(a.id) >= 0;
         accBox.appendChild(h("div", { class: "chip" + (on ? " on" : ""), onclick: function () {
           if (on) c.accounts = c.accounts.filter(function (x) { return x !== a.id; }); else c.accounts.push(a.id);
-          drawAccounts(); updCounter();
+          drawAccounts(); updCounter(); drawTikTok();
         } }, (on ? "✓ " : "") + prov(a.provider).name + " · " + a.name));
       });
     }
     drawAccounts();
+
+    // Opciones que TikTok exige mostrar antes de publicar (Content Posting API).
+    var tkBox = h("div");
+    var tkCache = {};
+    async function drawTikTok() {
+      tkBox.innerHTML = "";
+      var tkAcc = state.accounts.filter(function (a) { return a.provider === "tiktok" && c.accounts.indexOf(a.id) >= 0; });
+      if (!tkAcc.length) return;
+      var a = tkAcc[0];
+      var o = c.tiktok;
+      var card = h("div", { class: "card", style: "border-color:var(--cyan);margin-top:12px" }, h("strong", null, "TikTok"), h("div", { class: "muted" }, "Cargando datos de la cuenta…"));
+      tkBox.appendChild(card);
+      var info = tkCache[a.id];
+      if (!info) { try { info = tkCache[a.id] = await api("GET", "/api/accounts/" + a.id + "/tiktok-creator"); } catch (e) { card.lastChild.textContent = "No se pudo leer la cuenta de TikTok: " + e.message; return; } }
+      var labels = { PUBLIC_TO_EVERYONE: "Todos / Everyone", MUTUAL_FOLLOW_FRIENDS: "Amigos / Friends", FOLLOWER_OF_CREATOR: "Seguidores / Followers", SELF_ONLY: "Solo yo / Only me" };
+      var sel = h("select", { onchange: function () { o.privacy_level = sel.value; drawTikTok(); } }, h("option", { value: "" }, "Elige quién puede verlo / Choose who can view"),
+        (info.privacy_level_options || []).map(function (p) { return h("option", { value: p, selected: o.privacy_level === p ? true : null, disabled: o.brand_content && p === "SELF_ONLY" ? true : null }, labels[p] || p); }));
+      function chk(key, label, disabled) {
+        return h("label", { class: "row", style: "gap:6px;color:var(--text)" }, h("input", { type: "checkbox", style: "width:auto", checked: !!o[key], disabled: disabled ? true : null, onchange: function (e) { o[key] = e.target.checked; drawTikTok(); } }), label + (disabled ? " (desactivado en la cuenta)" : ""));
+      }
+      var commercial = h("label", { class: "row", style: "gap:6px;color:var(--text)" }, h("input", { type: "checkbox", style: "width:auto", checked: !!o.commercial, onchange: function (e) { o.commercial = e.target.checked; if (!o.commercial) { o.brand_organic = false; o.brand_content = false; } drawTikTok(); } }), "Divulgar contenido comercial / Disclose commercial content");
+      var note = "Al publicar, aceptas la ";
+      var legal = h("p", { class: "muted" }, note, h("a", { href: "https://www.tiktok.com/legal/page/global/music-usage-confirmation/en", target: "_blank" }, "Confirmación de uso de música de TikTok"),
+        o.brand_content ? [" y la ", h("a", { href: "https://www.tiktok.com/legal/page/global/bc-policy/en", target: "_blank" }, "Política de contenido de marca")] : null, ".");
+      var label = o.brand_content ? "Se etiquetará como «Colaboración pagada» / Labeled as \"Paid partnership\"" : o.brand_organic ? "Se etiquetará como «Contenido promocional» / Labeled as \"Promotional content\"" : null;
+      card.innerHTML = "";
+      add(card, [h("strong", null, "TikTok · " + (info.creator_nickname || a.name)),
+        info.max_video_post_duration_sec ? h("div", { class: "muted" }, "Duración máxima del video: " + info.max_video_post_duration_sec + " s") : null,
+        h("label", null, "Privacidad (obligatoria)"), sel,
+        h("label", null, "Permitir"), chk("allow_comment", "Comentarios / Comments", info.comment_disabled), chk("allow_duet", "Dúo / Duet", info.duet_disabled), chk("allow_stitch", "Stitch", info.stitch_disabled),
+        h("label", null, "Contenido comercial"), commercial,
+        o.commercial ? [chk("brand_organic", "Tu marca / Your brand"), chk("brand_content", "Contenido de marca / Branded content")] : null,
+        o.commercial && !o.brand_organic && !o.brand_content ? h("div", { class: "errors" }, "Elige al menos una opción de contenido comercial.") : null,
+        label ? h("div", { class: "muted" }, label) : null, legal]);
+    }
+    drawTikTok();
 
     var mediaBox = h("div", { class: "chips" });
     function drawMedia() {
@@ -164,6 +202,9 @@
     }
     var send = h("button", { class: "btn", onclick: async function () {
       msg.innerHTML = "";
+      var tkSel = state.accounts.some(function (a) { return a.provider === "tiktok" && c.accounts.indexOf(a.id) >= 0; });
+      if (tkSel && !c.tiktok.privacy_level) { msg.appendChild(h("div", { class: "errors" }, "TikTok: elige quién puede ver el video.")); return; }
+      if (tkSel && c.tiktok.commercial && !c.tiktok.brand_organic && !c.tiktok.brand_content) { msg.appendChild(h("div", { class: "errors" }, "TikTok: elige una opción de contenido comercial.")); return; }
       if (c.mode === "programar" && !c.when) { msg.appendChild(h("div", { class: "errors" }, "Elige la fecha y la hora.")); return; }
       send.disabled = true; send.textContent = c.mode === "ahora" ? "Publicando…" : "Programando…";
       try {
@@ -171,8 +212,9 @@
           text: c.text, accountIds: c.accounts,
           media: c.media.map(function (m) { return m.mediaId ? { mediaId: m.mediaId } : { url: m.url, type: m.type }; }),
           scheduledAt: c.mode === "programar" ? c.when : null,
+          options: tkSel ? { tiktok: { privacy_level: c.tiktok.privacy_level, allow_comment: !!c.tiktok.allow_comment, allow_duet: !!c.tiktok.allow_duet, allow_stitch: !!c.tiktok.allow_stitch, brand_organic: !!c.tiktok.brand_organic, brand_content: !!c.tiktok.brand_content } } : {},
         });
-        state.composer = { text: "", accounts: c.accounts, media: [], mode: "ahora", when: "" };
+        state.composer = { text: "", accounts: c.accounts, media: [], mode: "ahora", when: "", tiktok: {} };
         toast(p.status === "scheduled" ? "Programada para " + fmt(p.scheduled_at) : "Estado: " + (STATUS[p.status] || p.status));
         state.filter = p.status === "scheduled" ? "programadas" : "todas";
         go("publicaciones");
@@ -189,7 +231,7 @@
         h("div", { class: "row" }, h("button", { class: "btn sec small", type: "button", onclick: function () { file.click(); } }, "Subir archivo"), file),
         h("div", { class: "row", style: "margin-top:8px" }, h("div", { style: "flex:1;min-width:220px" }, urlIn), h("button", { class: "btn sec small", type: "button", onclick: addUrl }, "Agregar URL")),
         mediaBox,
-        h("label", null, "Publicar en"), accBox,
+        h("label", null, "Publicar en"), accBox, tkBox,
         h("label", null, "¿Cuándo?"), h("div", { class: "row" }, modeBtn("ahora", "Ahora"), modeBtn("programar", "Programar")), whenWrap,
         h("div", { style: "margin-top:16px" }, send), msg),
     ]);
@@ -324,7 +366,7 @@
     var nw = h("input", { type: "password", placeholder: "Nueva contraseña (mínimo 10 caracteres)" });
     shell([
       h("h1", null, "Ajustes"),
-      h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, "Cambiar contraseña"), cur, h("div", { style: "height:8px" }), nw,
+      state.role === "reviewer" ? null : h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, "Cambiar contraseña"), cur, h("div", { style: "height:8px" }), nw,
         h("div", { style: "margin-top:12px" }, h("button", { class: "btn", onclick: async function () {
           try { await api("POST", "/api/password", { current: cur.value, next: nw.value }); toast("Contraseña cambiada"); cur.value = ""; nw.value = ""; } catch (e) { toast(e.message); }
         } }, "Guardar"))),
@@ -336,6 +378,7 @@
   async function boot() {
     var me = await (await fetch("/api/me", { credentials: "same-origin" })).json();
     state.baseUrl = me.baseUrl || location.origin;
+    state.role = me.role || "admin";
     if (!me.loggedIn) { renderLogin(); return; }
     window.onhashchange = route;
     route();

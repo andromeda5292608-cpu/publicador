@@ -7,7 +7,10 @@ import type { Service } from "./service.ts";
 import { UserError } from "./service.ts";
 import type { Scheduler } from "./scheduler.ts";
 import { createMcpServer, publishSoon } from "./mcp.ts";
-import { hashPassword, newId, safeEqual, signSession, verifyPassword, verifySession } from "./security.ts";
+import crypto from "node:crypto";
+import { hashPassword, newId, readSession, safeEqual, signSession, verifyPassword } from "./security.ts";
+import { homePage, privacyPage, termsPage, deletionPage } from "./pages.ts";
+import { tiktokCreatorInfo } from "./providers/tiktok.ts";
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
 
@@ -44,26 +47,39 @@ export function createApp(svc: Service, scheduler: Scheduler) {
     fn(req, res).catch(next);
   };
 
+  async function sessionRole(req: Request): Promise<"admin" | "reviewer" | null> {
+    const p = readSession(svc.cfg.sessionSecret, cookies(req).sid);
+    if (!p) return null;
+    const role = p.r === "reviewer" ? "reviewer" : "admin";
+    if (p.v !== (await svc.sessionVersion(role))) return null;
+    return role;
+  }
   async function sessionOk(req: Request) {
-    return verifySession(svc.cfg.sessionSecret, cookies(req).sid, await svc.sessionVersion());
+    return (await sessionRole(req)) !== null;
   }
 
-  // Sesión del panel o clave API.
-  const guard = (opts: { sessionOnly?: boolean } = {}) => (req: Request, res: Response, next: NextFunction) => {
+  // Sesión del panel (admin o revisor) o clave API. adminOnly: solo el administrador.
+  const guard = (opts: { sessionOnly?: boolean; adminOnly?: boolean } = {}) => (req: Request, res: Response, next: NextFunction) => {
     (async () => {
-      if (await sessionOk(req)) {
+      const role = await sessionRole(req);
+      if (role) {
         if (req.method !== "GET" && req.headers.origin && req.headers.origin !== baseOrigin) {
           res.status(403).json({ error: "Origen no permitido" });
           return;
         }
+        if (opts.adminOnly && role !== "admin") {
+          res.status(403).json({ error: "Solo el administrador puede hacer esto" });
+          return;
+        }
         res.locals.auth = "session";
+        res.locals.role = role;
         return next();
       }
-      if (!opts.sessionOnly && (await svc.verifyApiKey(apiKeyFrom(req)))) {
+      if (!opts.sessionOnly && !opts.adminOnly && (await svc.verifyApiKey(apiKeyFrom(req)))) {
         res.locals.auth = "apikey";
         return next();
       }
-      res.status(401).json({ error: opts.sessionOnly ? "Inicia sesión en el panel" : "Falta una sesión o una clave API válida" });
+      res.status(401).json({ error: opts.sessionOnly || opts.adminOnly ? "Inicia sesión en el panel" : "Falta una sesión o una clave API válida" });
     })().catch(next);
   };
 
@@ -76,24 +92,28 @@ export function createApp(svc: Service, scheduler: Scheduler) {
     if (f && f.n >= 10 && f.until > Date.now()) { res.status(429).json({ error: "Demasiados intentos. Espera 15 minutos." }); return; }
     const hash = await svc.adminPasswordHash();
     if (!hash) { res.status(503).json({ error: "No hay contraseña de administrador configurada (ADMIN_PASSWORD_HASH)" }); return; }
-    if (!verifyPassword(String(req.body?.password || ""), hash)) {
+    const pw = String(req.body?.password || "");
+    let role: "admin" | "reviewer" | null = null;
+    if (verifyPassword(pw, hash)) role = "admin";
+    else if (svc.cfg.reviewerPasswordHash && verifyPassword(pw, svc.cfg.reviewerPasswordHash)) role = "reviewer";
+    if (!role) {
       const cur = f && f.until > Date.now() ? f : { n: 0, until: Date.now() + 15 * 60_000 };
       cur.n++;
       loginFails.set(ip, cur);
-      res.status(401).json({ error: "Contraseña incorrecta" });
+      res.status(401).json({ error: "Contraseña incorrecta / Wrong password" });
       return;
     }
     loginFails.delete(ip);
-    const token = signSession(svc.cfg.sessionSecret, await svc.sessionVersion());
+    const token = signSession(svc.cfg.sessionSecret, await svc.sessionVersion(role), undefined, undefined, role);
     res.setHeader("set-cookie", "sid=" + token + "; HttpOnly; Path=/; SameSite=Lax; Max-Age=1209600" + (secure ? "; Secure" : ""));
-    res.json({ ok: true });
+    res.json({ ok: true, role });
   }));
   app.post("/api/logout", (_req, res) => {
     res.setHeader("set-cookie", "sid=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0" + (secure ? "; Secure" : ""));
     res.json({ ok: true });
   });
-  app.get("/api/me", wrap(async (req, res) => { res.json({ loggedIn: await sessionOk(req), baseUrl: svc.cfg.baseUrl }); }));
-  app.post("/api/password", guard({ sessionOnly: true }), express.json(), wrap(async (req, res) => {
+  app.get("/api/me", wrap(async (req, res) => { const role = await sessionRole(req); res.json({ loggedIn: !!role, role, baseUrl: svc.cfg.baseUrl }); }));
+  app.post("/api/password", guard({ adminOnly: true }), express.json(), wrap(async (req, res) => {
     const { current, next } = req.body || {};
     if (!verifyPassword(String(current || ""), await svc.adminPasswordHash())) throw new UserError("La contraseña actual no es correcta", 401);
     if (!next || String(next).length < 10) throw new UserError("La nueva contraseña debe tener al menos 10 caracteres");
@@ -104,9 +124,9 @@ export function createApp(svc: Service, scheduler: Scheduler) {
   }));
 
   // ---------- claves API (solo panel) ----------
-  app.get("/api/keys", guard({ sessionOnly: true }), wrap(async (_req, res) => { res.json(await svc.listApiKeys()); }));
-  app.post("/api/keys", guard({ sessionOnly: true }), express.json(), wrap(async (req, res) => { res.json(await svc.createApiKey(String(req.body?.name || "Clave"))); }));
-  app.delete("/api/keys/:id", guard({ sessionOnly: true }), wrap(async (req, res) => { await svc.revokeApiKey(String(req.params.id)); res.json({ ok: true }); }));
+  app.get("/api/keys", guard({ adminOnly: true }), wrap(async (_req, res) => { res.json(await svc.listApiKeys()); }));
+  app.post("/api/keys", guard({ adminOnly: true }), express.json(), wrap(async (req, res) => { res.json(await svc.createApiKey(String(req.body?.name || "Clave"))); }));
+  app.delete("/api/keys/:id", guard({ adminOnly: true }), wrap(async (req, res) => { await svc.revokeApiKey(String(req.params.id)); res.json({ ok: true }); }));
 
   // ---------- redes y cuentas ----------
   app.get("/api/providers", guard(), (_req, res) => { res.json(svc.listProviders()); });
@@ -122,7 +142,7 @@ export function createApp(svc: Service, scheduler: Scheduler) {
   // ---------- OAuth ----------
   const redirectUri = (provider: string) => svc.cfg.baseUrl + "/oauth/callback/" + provider;
   app.get("/oauth/start/:provider", wrap(async (req, res) => {
-    if (!(await sessionOk(req))) { res.redirect("/"); return; }
+    if (!(await sessionOk(req))) { res.redirect("/app"); return; }
     const p = svc.provider(String(req.params.provider));
     if (!p.authUrl) throw new UserError(p.name + " no usa inicio de sesión externo");
     const state = newId("st_");
@@ -130,11 +150,11 @@ export function createApp(svc: Service, scheduler: Scheduler) {
     try {
       res.redirect(p.authUrl({ redirectUri: redirectUri(p.id), state, env: svc.cfg.env }));
     } catch (e: any) {
-      res.redirect("/#cuentas?error=" + encodeURIComponent(e.message));
+      res.redirect("/app#cuentas?error=" + encodeURIComponent(e.message));
     }
   }));
   app.get("/oauth/callback/:provider", wrap(async (req, res) => {
-    const back = (msg: string, ok = false) => res.redirect("/#cuentas?" + (ok ? "ok=" : "error=") + encodeURIComponent(msg));
+    const back = (msg: string, ok = false) => res.redirect("/app#cuentas?" + (ok ? "ok=" : "error=") + encodeURIComponent(msg));
     if (!(await sessionOk(req))) { back("Inicia sesión en el panel y vuelve a intentar"); return; }
     const p = svc.provider(String(req.params.provider));
     const state = String(req.query.state || "");
@@ -187,7 +207,7 @@ export function createApp(svc: Service, scheduler: Scheduler) {
     ];
     const post = await svc.createPost({
       text: b.text, accountIds: b.accountIds || b.account_ids || [], media,
-      scheduledAt: b.scheduledAt ?? b.scheduled_at ?? null, source: res.locals.auth === "apikey" ? "api" : "ui",
+      scheduledAt: b.scheduledAt ?? b.scheduled_at ?? null, options: b.options, source: res.locals.auth === "apikey" ? "api" : "ui",
     });
     if (new Date(post.scheduled_at).getTime() <= Date.now() + 1000) {
       await publishSoon(scheduler);
@@ -228,8 +248,62 @@ export function createApp(svc: Service, scheduler: Scheduler) {
   }));
   app.all("/mcp", (_req, res) => { res.status(405).set("allow", "POST").json({ jsonrpc: "2.0", error: { code: -32000, message: "Usa POST" }, id: null }); });
 
+  // ---------- TikTok: datos del creador para la pantalla de publicación ----------
+  app.get("/api/accounts/:id/tiktok-creator", guard(), wrap(async (req, res) => {
+    const acc = await svc.accountSecrets(String(req.params.id));
+    if (!acc || acc.row.provider !== "tiktok") throw new UserError("Cuenta de TikTok no encontrada", 404);
+    const { info, fresh } = await tiktokCreatorInfo(acc.credentials, svc.cfg.env);
+    if (fresh) await svc.updateAccountCredentials(acc.row.id, fresh);
+    res.json(info);
+  }));
+
+  // ---------- Meta: devolución de llamada de eliminación de datos ----------
+  function parseSignedRequest(signed: string): any | null {
+    const [sig, payload] = String(signed || "").split(".");
+    if (!sig || !payload) return null;
+    for (const key of ["META_APP_SECRET", "INSTAGRAM_APP_SECRET", "THREADS_APP_SECRET"]) {
+      const secret = svc.cfg.env[key];
+      if (!secret) continue;
+      const expected = crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+      if (safeEqual(expected, sig.replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_"))) {
+        try { return { ...JSON.parse(Buffer.from(payload, "base64url").toString()), _app: key }; } catch { return null; }
+      }
+    }
+    return null;
+  }
+  const metaDeletion = wrap(async (req, res) => {
+    const data = parseSignedRequest(String(req.body?.signed_request || ""));
+    if (!data || !data.user_id) { res.status(400).json({ error: "signed_request no válido" }); return; }
+    const r = await svc.deleteMetaUser(String(data.user_id), data._app);
+    res.json({ url: svc.cfg.baseUrl + "/borrar-datos?codigo=" + r.code, confirmation_code: r.code });
+  });
+  app.post("/api/meta/data-deletion", express.urlencoded({ extended: false }), express.json(), metaDeletion);
+  app.post("/api/meta/deauthorize", express.urlencoded({ extended: false }), express.json(), metaDeletion);
+
+  // ---------- verificación de dominio de TikTok (archivo de firma) ----------
+  app.use((req, res, next) => {
+    const name = svc.cfg.env.TIKTOK_VERIFY_FILENAME;
+    const content = svc.cfg.env.TIKTOK_VERIFY_CONTENT;
+    if (!name || !content || req.method !== "GET") return next();
+    const prefixes = ["", "/terminos", "/terms", "/privacidad", "/privacy", "/app", "/m"];
+    if (prefixes.some((p) => req.path === p + "/" + name)) { res.type("text/plain").send(content); return; }
+    next();
+  });
+
+  // ---------- páginas públicas ----------
+  const html = (res: Response, body: string) => { res.type("html").setHeader("cache-control", "public, max-age=300"); res.send(body); };
+  app.get("/", (_req, res) => html(res, homePage(svc.cfg)));
+  app.get(["/privacidad", "/privacy"], (_req, res) => html(res, privacyPage(svc.cfg)));
+  app.get(["/terminos", "/terms"], (_req, res) => html(res, termsPage(svc.cfg)));
+  app.get(["/borrar-datos", "/data-deletion"], wrap(async (req, res) => {
+    const code = req.query.codigo || req.query.code;
+    const st = code ? await svc.deletionStatus(String(code)) : null;
+    html(res, deletionPage(svc.cfg, st, code ? String(code) : undefined));
+  }));
+
   // ---------- panel ----------
-  app.use(express.static(PUBLIC_DIR, { index: "index.html", maxAge: "5m" }));
+  app.get("/app", (_req, res) => { res.sendFile(path.join(PUBLIC_DIR, "app.html")); });
+  app.use(express.static(PUBLIC_DIR, { index: false, maxAge: "5m" }));
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof UserError) { res.status(err.status).json({ error: err.message, details: err.details }); return; }

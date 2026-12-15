@@ -43,10 +43,15 @@ export function createMcpServer(svc: Service, scheduler: Scheduler): McpServer {
       media_urls: z.array(z.string()).optional().describe("URLs públicas de imágenes o videos"),
       media_ids: z.array(z.string()).optional().describe("Ids de archivos subidos con upload_media"),
       scheduled_at: z.string().optional().describe("Fecha y hora para programar; vacío = publicar ya"),
+      tiktok: z.object({
+        privacy_level: z.string().optional().describe("PUBLIC_TO_EVERYONE, MUTUAL_FOLLOW_FRIENDS, FOLLOWER_OF_CREATOR o SELF_ONLY"),
+        allow_comment: z.boolean().optional(), allow_duet: z.boolean().optional(), allow_stitch: z.boolean().optional(),
+        brand_organic: z.boolean().optional(), brand_content: z.boolean().optional(),
+      }).optional().describe("Opciones de TikTok (solo si publicas en TikTok)"),
     },
   }, async (a) => run(async () => {
     const media = [...(a.media_ids || []).map((id) => ({ mediaId: id })), ...(a.media_urls || []).map((url) => ({ url }))];
-    const post = await svc.createPost({ text: a.text, accountIds: a.account_ids, media, scheduledAt: a.scheduled_at || null, source: "mcp" });
+    const post = await svc.createPost({ text: a.text, accountIds: a.account_ids, media, scheduledAt: a.scheduled_at || null, options: a.tiktok ? { tiktok: a.tiktok } : {}, source: "mcp" });
     if (new Date(post.scheduled_at).getTime() <= Date.now() + 1000) {
       await publishSoon(scheduler);
       return svc.getPost(post.id);

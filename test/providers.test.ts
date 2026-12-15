@@ -2,7 +2,7 @@ import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { buildFacets, graphemeLength } from "../src/providers/bluesky.ts";
 import { escapeLittleText } from "../src/providers/linkedin.ts";
-import { chunkPlan } from "../src/providers/tiktok.ts";
+import { chunkPlan, tiktokProvider } from "../src/providers/tiktok.ts";
 import { telegramProvider } from "../src/providers/telegram.ts";
 import { mastodonProvider } from "../src/providers/mastodon.ts";
 import { discordProvider } from "../src/providers/discord.ts";
@@ -99,4 +99,25 @@ test("Proveedores OAuth sin credenciales de app avisan qué falta", () => {
   assert.throws(() => ig.authUrl!({ redirectUri: "https://x/cb", state: "s", env: {} }), /INSTAGRAM_APP_ID/);
   const url = ig.authUrl!({ redirectUri: "https://x/cb", state: "s", env: { INSTAGRAM_APP_ID: "123" } });
   assert.ok(url.startsWith("https://www.instagram.com/oauth/authorize?") && url.includes("client_id=123") && url.includes("state=s"));
+});
+
+test("TikTok: usa la privacidad y permisos que eligió el usuario", async () => {
+  const calls = mockFetch((url) => {
+    if (url.includes("creator_info")) return { data: { privacy_level_options: ["PUBLIC_TO_EVERYONE", "SELF_ONLY"], comment_disabled: false, duet_disabled: true, stitch_disabled: false } };
+    if (url.includes("/video/init/")) return { data: { upload_url: "https://upload.tiktok/x", publish_id: "pub1" } };
+    if (url.includes("status/fetch")) return { data: { status: "PUBLISH_COMPLETE" } };
+    return {};
+  });
+  const r = await tiktokProvider.publish({ ...base, text: "Video", media: [{ url: "https://x/v.mp4", type: "video" }],
+    fetchMedia: async () => ({ data: Buffer.from("vid"), mime: "video/mp4", filename: "v.mp4" }),
+    credentials: { accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 86400000 },
+    options: { tiktok: { privacy_level: "SELF_ONLY", allow_comment: true, allow_duet: true, allow_stitch: false, brand_organic: true } } });
+  const init = JSON.parse(calls.find((c) => c.url.includes("/video/init/"))!.init.body);
+  assert.equal(init.post_info.privacy_level, "SELF_ONLY");
+  assert.equal(init.post_info.disable_comment, false);
+  assert.equal(init.post_info.disable_duet, true);
+  assert.equal(init.post_info.disable_stitch, true);
+  assert.equal(init.post_info.brand_organic_toggle, true);
+  assert.equal(init.post_info.brand_content_toggle, false);
+  assert.equal(r.id, "pub1");
 });
