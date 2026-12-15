@@ -10,6 +10,7 @@ export async function openDb(url?: string, pgliteDir?: string): Promise<Db> {
   if (url) {
     const needsSsl = /\.render\.com|sslmode=require/.test(url);
     const pool = new pg.Pool({ connectionString: url, max: 5, ssl: needsSsl ? { rejectUnauthorized: false } : undefined });
+    pool.on("error", (e) => console.error("Postgres (conexión inactiva):", e.message));
     return {
       query: async (sql, params) => (await pool.query(sql, params as any[])).rows,
       close: () => pool.end(),
