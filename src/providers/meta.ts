@@ -28,7 +28,7 @@ export const facebookProvider: Provider = {
   limits: { maxChars: 63206, maxMedia: 10 },
   authUrl({ redirectUri, state, env }) {
     const e = requireEnv(env, ["META_APP_ID"]);
-    return "https://www.facebook.com/" + V(env) + "/dialog/oauth?" + q({ client_id: e.META_APP_ID, redirect_uri: redirectUri, state, response_type: "code", scope: "pages_show_list,pages_manage_posts,pages_read_engagement,business_management" });
+    return "https://www.facebook.com/" + V(env) + "/dialog/oauth?" + q({ client_id: e.META_APP_ID, redirect_uri: redirectUri, state, response_type: "code", scope: "pages_show_list,pages_manage_posts,pages_read_engagement,business_management,instagram_basic,instagram_content_publish", auth_type: "rerequest", ...(env.META_LOGIN_CONFIG_ID ? { config_id: env.META_LOGIN_CONFIG_ID } : {}) });
   },
   async callback(code, { redirectUri, env }) {
     const e = requireEnv(env, ["META_APP_ID", "META_APP_SECRET"]);
@@ -92,10 +92,12 @@ export const instagramProvider: Provider = {
   },
   async publish({ text, media, credentials, env }: PublishInput) {
     if (!media.length) throw new ProviderError("Instagram necesita al menos una imagen o un video");
-    const fresh = await igRefresh(credentials);
+    // Cuenta de Instagram vinculada a una página de Facebook: se publica con la API de Instagram de la Graph API de Facebook y el token de la página.
+    const viaPage = !!credentials.pageToken;
+    const fresh = viaPage ? undefined : await igRefresh(credentials);
     const c = fresh || credentials;
-    const g = "https://graph.instagram.com/" + V(env);
-    const tok = c.accessToken;
+    const g = (viaPage ? "https://graph.facebook.com/" : "https://graph.instagram.com/") + V(env);
+    const tok = viaPage ? c.pageToken : c.accessToken;
     const create = (params: Record<string, string>) => api("Instagram contenedor", g + "/" + c.igUserId + "/media", { method: "POST", body: form({ ...params, access_token: tok }) });
     let containerId: string;
     if (media.length === 1) {

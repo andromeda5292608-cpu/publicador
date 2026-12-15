@@ -11,6 +11,9 @@ import crypto from "node:crypto";
 import { hashPassword, newId, readSession, safeEqual, signSession, verifyPassword } from "./security.ts";
 import { homePage, privacyPage, termsPage, deletionPage } from "./pages.ts";
 import { tiktokCreatorInfo } from "./providers/tiktok.ts";
+import { listAllFacebookPages } from "./providers/meta-pages.ts";
+import { api as graphApi, requireEnv } from "./providers/http.ts";
+import { encrypt, decrypt } from "./security.ts";
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
 
@@ -181,6 +184,27 @@ export function createApp(svc: Service, scheduler: Scheduler) {
     const st = await svc.db.query("delete from oauth_states where state=$1 and provider=$2 and created_at > now() - interval '20 minutes' returning state", [state, p.id]);
     if (!st.length) { back("La solicitud de conexión venció o no es válida. Inténtalo de nuevo."); return; }
     if (req.query.error) { back(p.name + ": " + String(req.query.error_description || req.query.error)); return; }
+    if (p.id === "facebook") {
+      // Facebook: no se guardan todas las páginas; se muestra una pantalla para elegir cuáles agregar.
+      try {
+        const env = svc.cfg.env;
+        const e = requireEnv(env, ["META_APP_ID", "META_APP_SECRET"]);
+        const g = "https://graph.facebook.com/" + (env.META_GRAPH_VERSION || "v23.0");
+        const qq = (o: Record<string, string>) => new URLSearchParams(o).toString();
+        const short = await graphApi("Facebook token", g + "/oauth/access_token?" + qq({ client_id: e.META_APP_ID, client_secret: e.META_APP_SECRET, redirect_uri: redirectUri(p.id), code: String(req.query.code || "") }));
+        const long = await graphApi("Facebook token largo", g + "/oauth/access_token?" + qq({ grant_type: "fb_exchange_token", client_id: e.META_APP_ID, client_secret: e.META_APP_SECRET, fb_exchange_token: short.access_token }));
+        const me = await graphApi("Facebook usuario", g + "/me?" + qq({ fields: "id", access_token: long.access_token }));
+        const { pages, notes } = await listAllFacebookPages(g, long.access_token);
+        if (!pages.length) { back("No encontré páginas de Facebook administradas por esta cuenta. Revisa que hayas dado acceso a tus páginas en el diálogo de Facebook."); return; }
+        const selId = newId("sel_");
+        await svc.db.query("delete from meta_page_selections where created_at < now() - interval '1 hour'");
+        await svc.db.query("insert into meta_page_selections (id, data) values ($1,$2)", [selId, encrypt(svc.cfg.encryptionKey, JSON.stringify({ fbUserId: String(me.id), pages, notes }))]);
+        res.redirect("/app#elegir-paginas?sel=" + encodeURIComponent(selId));
+      } catch (e: any) {
+        back("No se pudo conectar Facebook: " + e.message);
+      }
+      return;
+    }
     try {
       const accs = await p.callback!(String(req.query.code || ""), { redirectUri: redirectUri(p.id), state, env: svc.cfg.env });
       const saved = await svc.saveAccounts(p.id, accs);
@@ -188,6 +212,48 @@ export function createApp(svc: Service, scheduler: Scheduler) {
     } catch (e: any) {
       back("No se pudo conectar " + p.name + ": " + e.message);
     }
+  }));
+
+  // ---------- Facebook: elegir páginas e Instagram vinculados ----------
+  async function loadSelection(id: string) {
+    const r = await svc.db.query("select data from meta_page_selections where id=$1 and created_at > now() - interval '1 hour'", [id]);
+    if (!r.length) throw new UserError("La selección de páginas venció o no existe. Vuelve a conectar Facebook.", 404);
+    return JSON.parse(decrypt(svc.cfg.encryptionKey, r[0].data));
+  }
+  app.get("/api/meta/pages/:sel", guard({ sessionOnly: true }), wrap(async (req, res) => {
+    const d = await loadSelection(String(req.params.sel));
+    const existing = await svc.listAccounts({ sync: false });
+    res.json({
+      notes: d.notes || [],
+      pages: d.pages.map((p: any) => ({
+        id: p.id, name: p.name, username: p.username || null, picture: p.picture || null, business: p.business || null,
+        sin_token: !p.accessToken,
+        ya_conectada: existing.some((a: any) => a.provider === "facebook" && (a.handle === p.id || (p.username && a.handle === "@" + p.username))),
+        instagram: p.instagram ? { id: p.instagram.id, username: p.instagram.username || null, picture: p.instagram.picture || null,
+          ya_conectada: existing.some((a: any) => a.provider === "instagram" && p.instagram.username && a.handle === "@" + p.instagram.username) } : null,
+      })),
+    });
+  }));
+  app.post("/api/meta/pages/:sel", guard({ sessionOnly: true }), express.json(), wrap(async (req, res) => {
+    const selId = String(req.params.sel);
+    const d = await loadSelection(selId);
+    const fbIds: string[] = Array.isArray(req.body?.facebook) ? req.body.facebook.map(String) : [];
+    const igIds: string[] = Array.isArray(req.body?.instagram) ? req.body.instagram.map(String) : [];
+    if (!fbIds.length && !igIds.length) throw new UserError("Elige al menos una página o cuenta de Instagram.");
+    const fb: any[] = [], ig: any[] = [];
+    const sinToken: string[] = [];
+    for (const p of d.pages) {
+      const wantsFb = fbIds.includes(p.id);
+      const wantsIg = p.instagram && igIds.includes(p.instagram.id);
+      if (!wantsFb && !wantsIg) continue;
+      if (!p.accessToken) { sinToken.push(p.name); continue; }
+      if (wantsFb) fb.push({ name: p.name, handle: p.username ? "@" + p.username : p.id, credentials: { pageId: p.id, pageToken: p.accessToken, fbUserId: d.fbUserId }, settings: p.picture ? { picture: p.picture } : {} });
+      if (wantsIg) ig.push({ name: p.instagram.username || ("Instagram " + p.instagram.id), handle: p.instagram.username ? "@" + p.instagram.username : "ig:" + p.instagram.id, credentials: { igUserId: p.instagram.id, pageToken: p.accessToken, pageId: p.id, fbUserId: d.fbUserId, via: "facebook" } });
+    }
+    const savedFb = await svc.saveAccounts("facebook", fb);
+    const savedIg = await svc.saveAccounts("instagram", ig);
+    await svc.db.query("delete from meta_page_selections where id=$1", [selId]);
+    res.json({ facebook: savedFb.map((a) => a.name), instagram: savedIg.map((a) => a.name), sin_token: sinToken });
   }));
 
   // ---------- medios ----------

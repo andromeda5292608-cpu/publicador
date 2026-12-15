@@ -35,6 +35,7 @@ const SCHEMA = [
   "create index if not exists posts_sched on posts(status, scheduled_at)",
   "alter table posts add column if not exists options jsonb not null default '{}'",
   "create table if not exists data_deletion_requests (code text primary key, provider text not null, deleted integer not null default 0, created_at timestamptz not null default now())",
+  "create table if not exists meta_page_selections (id text primary key, data text not null, created_at timestamptz not null default now())",
   "create table if not exists oauth_states (state text primary key, provider text not null, data text, created_at timestamptz not null default now())",
 ];
 

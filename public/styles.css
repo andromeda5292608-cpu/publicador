@@ -86,3 +86,6 @@ summary { cursor:pointer; }
   input, textarea, select { font-size:16px; }
   .btn { padding:11px 14px; }
 }
+.pagerow { display:flex; align-items:center; gap:10px; padding:8px 0; cursor:pointer; color:var(--text); margin:0; font-size:15px; }
+.pagerow + .pagerow { border-top:1px dashed var(--line); }
+.pagerow.off { opacity:.55; cursor:default; }

@@ -88,20 +88,22 @@
   }
 
   // ---------- estructura ----------
-  var VIEWS = [["publicar", "Publicar"], ["publicaciones", "Publicaciones"], ["cuentas", "Cuentas"], ["ia", "Conexión con IA"], ["ajustes", "Ajustes"]];
+  var VIEWS = [["publicar", "Publicar"], ["publicaciones", "Publicaciones"], ["cuentas", "Cuentas"], ["ia", "Conexión con IA"], ["ajustes", "Ajustes"], ["elegir-paginas", "Elegir páginas"]];
   function shell(content) {
     app.innerHTML = "";
     app.appendChild(h("header", null,
       h("div", { class: "logo" }, "EI"),
       h("div", { class: "brand" }, "Publicador", h("small", null, "Empresa Inteligente")),
-      h("nav", null, views().map(function (v) { return h("button", { class: state.view === v[0] ? "active" : "", onclick: function () { go(v[0]); } }, v[1]); }))));
+      h("nav", null, navViews().map(function (v) { return h("button", { class: state.view === v[0] ? "active" : "", onclick: function () { go(v[0]); } }, v[1]); }))));
     app.appendChild(h("main", null, content, h("p", { class: "muted", style: "margin-top:30px;text-align:center" }, (state.role === "reviewer" ? "Sesión de revisor / Reviewer session · " : ""), h("a", { href: "/privacidad" }, "Privacidad / Privacy"), " · ", h("a", { href: "/terminos" }, "Términos / Terms"), " · ", h("a", { href: "/borrar-datos" }, "Borrar datos / Data deletion"))));
   }
   function views() { return state.role === "reviewer" ? VIEWS.filter(function (v) { return v[0] !== "ia"; }) : VIEWS; }
+  function navViews() { return views().filter(function (v) { return v[0] !== "elegir-paginas"; }); }
   function go(view) { location.hash = view; }
   async function route() {
     var hash = location.hash.replace(/^#/, "");
     var parts = hash.split("?");
+    if (parts[0] === "elegir-paginas") { state.view = "elegir-paginas"; try { await viewElegirPaginas(new URLSearchParams(parts[1] || "").get("sel")); } catch (e) { if (e.message !== "Sesión vencida") toast(e.message); } return; }
     state.view = views().some(function (v) { return v[0] === parts[0]; }) ? parts[0] : "publicar";
     if (parts[1]) {
       var q = new URLSearchParams(parts[1]);
@@ -398,6 +400,11 @@
           ? [h("p", { class: "muted" }, "Pulsa «Conectar», inicia sesión en " + s.name + " y acepta. Volverás aquí y la cuenta aparecerá sola."),
              h("button", { class: "btn", onclick: function (e) { connectViaPostiz(s.net, s.name, e.target); } }, "Conectar " + s.name)]
           : [h("p", { class: "muted" }, "Postiz no está configurado en el servidor.")];
+        var nativeP = state.providers.find(function (x) { return x.id === s.net; });
+        if (s.net === "facebook" && nativeP && nativeP.kind === "oauth" && nativeP.configured) {
+          body = body.concat([h("p", { class: "muted", style: "margin-top:10px" }, "O inicia sesión con Facebook directamente: después podrás elegir qué páginas y cuentas de Instagram agregar."),
+            h("a", { class: "btn sec", href: "/oauth/start/facebook", style: "text-decoration:none" }, "Iniciar sesión con Facebook")]);
+        }
       } else {
         var p = prov(s.net);
         body = [
@@ -474,6 +481,50 @@
       connected.length ? connected : h("div", { class: "card muted" }, "Todavía no hay cuentas conectadas."),
       form,
       other.length ? h("details", null, h("summary", { class: "muted" }, "Cuenta de prueba (simulada)"), other.map(function (p) { return h("button", { class: "btn sec small", onclick: function () { showForm(p); } }, "Agregar cuenta de prueba"); })) : null,
+    ]);
+  }
+
+  // ---------- elegir páginas de Facebook ----------
+  async function viewElegirPaginas(sel) {
+    if (!sel) { go("cuentas"); return; }
+    var d;
+    try { d = await api("GET", "/api/meta/pages/" + encodeURIComponent(sel)); }
+    catch (e) { shell([h("h1", null, "Elige tus páginas"), h("div", { class: "errors" }, e.message), h("a", { href: "#cuentas" }, "Volver a Cuentas")]); return; }
+    var pickFb = {}, pickIg = {};
+    var err = h("div");
+    function row(onchange, pic, net, title, sub, disabled) {
+      var cb = h("input", { type: "checkbox", style: "width:auto;flex:none", disabled: disabled ? true : null, onchange: function (e) { onchange(e.target.checked); } });
+      return h("label", { class: "pagerow" + (disabled ? " off" : "") }, cb, pic ? h("img", { src: pic, alt: "", class: "netlogo", style: "width:38px;height:38px;border-radius:50%" }) : logo(net, null, 38),
+        h("div", { style: "flex:1;min-width:0" }, h("div", { style: "font-weight:600" }, title), sub ? h("div", { class: "muted" }, sub) : null));
+    }
+    var list = d.pages.map(function (p) {
+      return h("div", { class: "card", style: "padding:12px" },
+        row(function (v) { pickFb[p.id] = v; }, p.picture, "facebook", p.name, "Página de Facebook" + (p.username ? " · @" + p.username : "") + (p.business ? " · portafolio " + p.business : "") + (p.ya_conectada ? " · ya conectada" : "") + (p.sin_token ? " · sin permiso para publicar" : ""), p.sin_token),
+        p.instagram ? row(function (v) { pickIg[p.instagram.id] = v; }, p.instagram.picture, "instagram", "@" + (p.instagram.username || p.instagram.id), "Instagram vinculado a " + p.name + (p.instagram.ya_conectada ? " · ya conectada" : ""), p.sin_token) : null);
+    });
+    function chosen(o) { return Object.keys(o).filter(function (k) { return o[k]; }); }
+    var save = h("button", { class: "btn", onclick: async function () {
+      err.innerHTML = "";
+      var fb = chosen(pickFb), ig = chosen(pickIg);
+      if (!fb.length && !ig.length) { err.appendChild(h("div", { class: "errors" }, "Marca al menos una página o cuenta de Instagram.")); return; }
+      save.disabled = true;
+      try {
+        var r = await api("POST", "/api/meta/pages/" + encodeURIComponent(sel), { facebook: fb, instagram: ig });
+        var names = r.facebook.map(function (n) { return "Facebook: " + n; }).concat(r.instagram.map(function (n) { return "Instagram: " + n; }));
+        location.hash = "cuentas?ok=" + encodeURIComponent("Agregadas: " + names.join(", ") + (r.sin_token.length ? ". Sin permiso: " + r.sin_token.join(", ") : ""));
+      } catch (e) { err.appendChild(h("div", { class: "errors" }, e.message)); save.disabled = false; }
+    } }, "Agregar seleccionadas");
+    shell([
+      h("h1", null, "Elige tus páginas"),
+      h("p", { class: "muted" }, "Estas son las páginas de Facebook que administras" + (d.pages.some(function (p) { return p.instagram; }) ? " y las cuentas de Instagram vinculadas" : "") + ". Marca las que quieres usar para publicar."),
+      h("div", { class: "row", style: "margin-bottom:10px" }, h("button", { class: "btn sec small", type: "button", onclick: function () {
+        d.pages.forEach(function (p) { if (!p.sin_token) { pickFb[p.id] = true; if (p.instagram) pickIg[p.instagram.id] = true; } });
+        document.querySelectorAll(".pagerow input:not(:disabled)").forEach(function (c) { c.checked = true; });
+      } }, "Marcar todas")),
+      (d.notes || []).length ? h("details", { class: "muted" }, h("summary", null, "Avisos"), d.notes.map(function (n) { return h("div", null, n); })) : null,
+      list,
+      h("div", { class: "row" }, save, h("a", { class: "btn sec", href: "#cuentas", style: "text-decoration:none" }, "Cancelar")),
+      err,
     ]);
   }
 
