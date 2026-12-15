@@ -67,3 +67,15 @@ npm test            # pruebas con PGlite en memoria y proveedores simulados
 npm run typecheck
 PORT=3000 ADMIN_PASSWORD_HASH=... npm start   # sin DATABASE_URL usa PGlite en memoria
 ~~~
+
+## Puente con Postiz
+
+Las redes que requieren apps de desarrollador aprobadas (Facebook, Instagram, Threads, TikTok, YouTube, LinkedIn, Pinterest…) se conectan en Postiz y el publicador las usa a través de la API pública de Postiz.
+
+- Variable `POSTIZ_API_KEY`: clave API de Postiz (opcional `POSTIZ_API_URL` para otra base).
+- Panel → Cuentas: cuadrícula de redes. «Conectar» pide a Postiz un enlace de conexión (`POST /integrations/connect`) con retorno a `/postiz/retorno`, que sincroniza.
+- «Sincronizar desde Postiz» importa los canales (`GET /integrations`) como cuentas con `provider = postiz` y marca `via: "postiz"`. X se omite.
+- Al crear una publicación, los destinos de Postiz se envían a Postiz (`POST /upload`, `POST /posts`, tipo `now` o `schedule`). Estados del destino: `queued` (programada en Postiz), `publishing`, `published`, `failed`. El estado se actualiza con `GET /posts`.
+- Cancelar, borrar o editar una publicación programada en Postiz la borra allí (`DELETE /posts/{id}`) y, al editar, la vuelve a crear.
+- MCP: `list_accounts` muestra `via: "postiz"`; nueva herramienta `sync_postiz`; `create_post` acepta `postiz` con ajustes por red.
+- Nota: el panel (`/app`) no cargaba porque `app.html` cerraba el script con `<\/script>`; corregido.

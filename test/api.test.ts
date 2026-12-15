@@ -99,7 +99,7 @@ test("MCP: autenticación, herramientas y crear/programar/cancelar", async () =>
   assert.equal(init.data.result.serverInfo.name, "publicador-empresa-inteligente");
   const tools = await mcp({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   const names = tools.data.result.tools.map((t: any) => t.name).sort();
-  assert.deepEqual(names, ["cancel_post", "create_post", "get_post", "list_accounts", "list_posts", "upload_media"]);
+  assert.deepEqual(names, ["cancel_post", "create_post", "get_post", "list_accounts", "list_posts", "sync_postiz", "upload_media"]);
 
   const call = async (name: string, args: any) => {
     const r = await mcp({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } });

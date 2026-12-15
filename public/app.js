@@ -1,7 +1,7 @@
 (function () {
   "use strict";
   var app = document.getElementById("app");
-  var state = { view: "publicar", providers: [], accounts: [], filter: "programadas", composer: { text: "", accounts: [], media: [], mode: "ahora", when: "", tiktok: {} }, newKey: null, baseUrl: location.origin, role: "admin" };
+  var state = { view: "publicar", providers: [], accounts: [], filter: "programadas", composer: { text: "", accounts: [], media: [], mode: "ahora", when: "", tiktok: {}, editId: null }, newKey: null, postiz: null, calMonth: null, pubView: "lista", baseUrl: location.origin, role: "admin" };
 
   function h(tag, attrs) {
     var el = document.createElement(tag);
@@ -39,7 +39,30 @@
     if (!res.ok) { var err = new Error((data && data.error) || ("Error " + res.status)); err.details = data && data.details; throw err; }
     return data;
   }
-  var STATUS = { scheduled: "Programada", pending: "Pendiente", publishing: "Publicando", published: "Publicada", partial: "Parcial", failed: "Con error", cancelled: "Cancelada" };
+  var STATUS = { scheduled: "Programada", pending: "Pendiente", queued: "Programada en Postiz", publishing: "Publicando", published: "Publicada", partial: "Parcial", failed: "Con error", cancelled: "Cancelada", draft: "Borrador" };
+  var LOGOS = {
+    facebook: ["f", "#1877F2"], instagram: ["◎", "#E1306C"], threads: ["@", "#111"], tiktok: ["♪", "#111"], youtube: ["▶", "#FF0000"],
+    linkedin: ["in", "#0A66C2"], "linkedin-page": ["in", "#0A66C2"], pinterest: ["P", "#E60023"], reddit: ["r/", "#FF4500"], bluesky: ["🦋", "#1185FE"],
+    telegram: ["✈", "#229ED9"], discord: ["D", "#5865F2"], mastodon: ["M", "#6364FF"], slack: ["#", "#4A154B"], wordpress: ["W", "#21759B"],
+    devto: ["DEV", "#111"], prueba: ["✓", "#19c37d"], gmb: ["G", "#4285F4"]
+  };
+  function logo(net, avatar, size) {
+    var l = LOGOS[net] || [(net || "?").slice(0, 2).toUpperCase(), "#334"];
+    var px = size || 44;
+    var box = h("span", { class: "netlogo", style: "width:" + px + "px;height:" + px + "px;background:" + l[1] + ";font-size:" + Math.round(px * (l[0].length > 1 ? 0.32 : 0.5)) + "px" }, l[0]);
+    if (avatar) {
+      var img = h("img", { src: avatar, alt: "", class: "netlogo", style: "width:" + px + "px;height:" + px + "px", onerror: function () { img.replaceWith(box); } });
+      return img;
+    }
+    return box;
+  }
+  function accNet(a) { return a.via === "postiz" ? a.network : a.provider; }
+  function accNetName(a) { return a.via === "postiz" ? a.networkName : prov(a.provider).name; }
+  function copyBtn(getText, label) {
+    return h("button", { class: "btn sec small", type: "button", onclick: async function () {
+      try { await navigator.clipboard.writeText(getText()); toast("Copiado"); } catch (e) { toast("No se pudo copiar; selecciona el texto y cópialo."); }
+    } }, label || "Copiar");
+  }
   function badge(s) { return h("span", { class: "badge b-" + s }, STATUS[s] || s); }
   function fmt(iso) {
     if (!iso) return "";
@@ -65,7 +88,7 @@
   }
 
   // ---------- estructura ----------
-  var VIEWS = [["publicar", "Publicar"], ["publicaciones", "Publicaciones"], ["cuentas", "Cuentas"], ["ia", "Conectar IA"], ["ajustes", "Ajustes"]];
+  var VIEWS = [["publicar", "Publicar"], ["publicaciones", "Publicaciones"], ["cuentas", "Cuentas"], ["ia", "Conexión con IA"], ["ajustes", "Ajustes"]];
   function shell(content) {
     app.innerHTML = "";
     app.appendChild(h("header", null,
@@ -122,12 +145,15 @@
     function drawAccounts() {
       accBox.innerHTML = "";
       if (!state.accounts.length) accBox.appendChild(h("div", { class: "muted" }, "Aún no hay cuentas. ", h("a", { href: "#cuentas" }, "Conecta una"), "."));
+      if (state.accounts.length > 1) accBox.appendChild(h("button", { class: "btn sec small", type: "button", onclick: function () {
+        c.accounts = c.accounts.length === state.accounts.length ? [] : state.accounts.map(function (a) { return a.id; }); drawAccounts(); updCounter(); drawTikTok();
+      } }, c.accounts.length === state.accounts.length ? "Quitar todas" : "Todas"));
       state.accounts.forEach(function (a) {
         var on = c.accounts.indexOf(a.id) >= 0;
         accBox.appendChild(h("div", { class: "chip" + (on ? " on" : ""), onclick: function () {
           if (on) c.accounts = c.accounts.filter(function (x) { return x !== a.id; }); else c.accounts.push(a.id);
           drawAccounts(); updCounter(); drawTikTok();
-        } }, (on ? "✓ " : "") + prov(a.provider).name + " · " + a.name));
+        } }, (on ? "✓ " : ""), logo(accNet(a), a.avatar, 24), accNetName(a) + " · " + a.name, a.via === "postiz" ? h("span", { class: "via" }, "Postiz") : null));
       });
     }
     drawAccounts();
@@ -200,31 +226,34 @@
     function modeBtn(mode, label) {
       return h("button", { class: "btn small " + (c.mode === mode ? "" : "sec"), type: "button", onclick: function () { c.mode = mode; viewPublicar(); } }, label);
     }
+    var editing = !!c.editId;
     var send = h("button", { class: "btn", onclick: async function () {
       msg.innerHTML = "";
       var tkSel = state.accounts.some(function (a) { return a.provider === "tiktok" && c.accounts.indexOf(a.id) >= 0; });
       if (tkSel && !c.tiktok.privacy_level) { msg.appendChild(h("div", { class: "errors" }, "TikTok: elige quién puede ver el video.")); return; }
       if (tkSel && c.tiktok.commercial && !c.tiktok.brand_organic && !c.tiktok.brand_content) { msg.appendChild(h("div", { class: "errors" }, "TikTok: elige una opción de contenido comercial.")); return; }
       if (c.mode === "programar" && !c.when) { msg.appendChild(h("div", { class: "errors" }, "Elige la fecha y la hora.")); return; }
-      send.disabled = true; send.textContent = c.mode === "ahora" ? "Publicando…" : "Programando…";
+      send.disabled = true; send.textContent = editing ? "Guardando…" : c.mode === "ahora" ? "Publicando…" : "Programando…";
       try {
-        var p = await api("POST", "/api/posts", {
+        var body = {
           text: c.text, accountIds: c.accounts,
           media: c.media.map(function (m) { return m.mediaId ? { mediaId: m.mediaId } : { url: m.url, type: m.type }; }),
           scheduledAt: c.mode === "programar" ? c.when : null,
           options: tkSel ? { tiktok: { privacy_level: c.tiktok.privacy_level, allow_comment: !!c.tiktok.allow_comment, allow_duet: !!c.tiktok.allow_duet, allow_stitch: !!c.tiktok.allow_stitch, brand_organic: !!c.tiktok.brand_organic, brand_content: !!c.tiktok.brand_content } } : {},
-        });
+        };
+        var p = editing ? await api("PATCH", "/api/posts/" + c.editId, body) : await api("POST", "/api/posts", body);
         state.composer = { text: "", accounts: c.accounts, media: [], mode: "ahora", when: "", tiktok: {} };
         toast(p.status === "scheduled" ? "Programada para " + fmt(p.scheduled_at) : "Estado: " + (STATUS[p.status] || p.status));
         state.filter = p.status === "scheduled" ? "programadas" : "todas";
         go("publicaciones");
       } catch (e) {
         msg.appendChild(h("div", { class: "errors" }, e.message, e.details ? h("ul", null, e.details.map(function (d) { return h("li", null, d); })) : null));
-      } finally { send.disabled = false; send.textContent = c.mode === "ahora" ? "Publicar ahora" : "Programar"; }
-    } }, c.mode === "ahora" ? "Publicar ahora" : "Programar");
+      } finally { send.disabled = false; send.textContent = editing ? "Guardar cambios" : c.mode === "ahora" ? "Publicar ahora" : "Programar"; }
+    } }, editing ? "Guardar cambios" : c.mode === "ahora" ? "Publicar ahora" : "Programar");
 
     shell([
-      h("h1", null, "Nueva publicación"),
+      h("div", { class: "row" }, h("h1", { style: "flex:1" }, editing ? "Editar publicación" : "Nueva publicación"),
+        editing ? h("button", { class: "btn sec small", onclick: function () { state.composer = { text: "", accounts: [], media: [], mode: "ahora", when: "", tiktok: {}, editId: null }; go("publicaciones"); } }, "Cancelar edición") : null),
       h("div", { class: "card" },
         h("label", null, "Texto"), ta, counter,
         h("label", null, "Imágenes o videos"),
@@ -239,31 +268,85 @@
 
   // ---------- publicaciones ----------
   var FILTERS = [["programadas", "Programadas", "scheduled,publishing"], ["publicadas", "Publicadas", "published,partial"], ["errores", "Con errores", "failed,partial"], ["canceladas", "Canceladas", "cancelled"], ["todas", "Todas", ""]];
+  function bogotaParts(iso) {
+    var d = new Date(new Date(iso).getTime() - 5 * 3600 * 1000);
+    return { y: d.getUTCFullYear(), m: d.getUTCMonth(), day: d.getUTCDate(), hm: d.toISOString().slice(11, 16), local: d.toISOString().slice(0, 16) };
+  }
+  function calendarView(posts) {
+    if (!state.calMonth) { var n = bogotaParts(new Date().toISOString()); state.calMonth = { y: n.y, m: n.m }; }
+    var cm = state.calMonth;
+    var byDay = {};
+    posts.forEach(function (p) { var b = bogotaParts(p.scheduled_at); if (b.y === cm.y && b.m === cm.m) (byDay[b.day] = byDay[b.day] || []).push({ p: p, hm: b.hm }); });
+    var first = new Date(Date.UTC(cm.y, cm.m, 1));
+    var offset = (first.getUTCDay() + 6) % 7; // lunes primero
+    var days = new Date(Date.UTC(cm.y, cm.m + 1, 0)).getUTCDate();
+    var today = bogotaParts(new Date().toISOString());
+    var cells = [];
+    ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"].forEach(function (d) { cells.push(h("div", { class: "cal-h" }, d)); });
+    for (var i = 0; i < offset; i++) cells.push(h("div", { class: "cal-d empty" }));
+    var detail = h("div");
+    function showDay(day) {
+      detail.innerHTML = "";
+      var items = byDay[day] || [];
+      detail.appendChild(h("h2", null, day + " de " + monthName(cm.m)));
+      if (!items.length) detail.appendChild(h("div", { class: "card muted" }, "No hay publicaciones este día."));
+      items.forEach(function (x) { detail.appendChild(postCard(x.p)); });
+    }
+    for (var d = 1; d <= days; d++) (function (d) {
+      var items = byDay[d] || [];
+      var isToday = today.y === cm.y && today.m === cm.m && today.day === d;
+      cells.push(h("div", { class: "cal-d" + (isToday ? " today" : ""), onclick: function () { showDay(d); detail.scrollIntoView({ behavior: "smooth", block: "nearest" }); } },
+        h("div", { class: "cal-n" }, String(d)),
+        h("div", { class: "cal-dots" }, items.slice(0, 4).map(function (x) { return h("span", { class: "dot b-" + x.p.status, title: x.hm + " · " + (STATUS[x.p.status] || x.p.status) }); })),
+        items.length > 4 ? h("div", { class: "muted", style: "font-size:10px" }, "+" + (items.length - 4)) : null));
+    })(d);
+    function move(delta) { var m = cm.m + delta; state.calMonth = { y: cm.y + Math.floor(m / 12), m: ((m % 12) + 12) % 12 }; route(); }
+    return [h("div", { class: "card" },
+      h("div", { class: "row" }, h("button", { class: "btn sec small", onclick: function () { move(-1); } }, "‹"),
+        h("strong", { style: "flex:1;text-align:center" }, monthName(cm.m) + " " + cm.y),
+        h("button", { class: "btn sec small", onclick: function () { move(1); } }, "›")),
+      h("div", { class: "cal" }, cells),
+      h("div", { class: "muted", style: "margin-top:8px" }, "Toca un día para ver sus publicaciones. Horas de Bogotá.")), detail];
+  }
+  function monthName(m) { return ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"][m]; }
   async function viewPublicaciones() {
     var f = FILTERS.find(function (x) { return x[0] === state.filter; }) || FILTERS[0];
-    var posts = await api("GET", "/api/posts?limit=100" + (f[2] ? "&status=" + f[2] : ""));
-    var list = posts.length ? posts.map(postCard) : [h("div", { class: "card muted" }, "No hay publicaciones aquí.")];
+    var cal = state.pubView === "calendario";
+    var posts = await api("GET", "/api/posts?limit=" + (cal ? 200 : 100) + (!cal && f[2] ? "&status=" + f[2] : ""));
+    var list = cal ? calendarView(posts) : posts.length ? posts.map(postCard) : [h("div", { class: "card muted" }, "No hay publicaciones aquí.")];
     shell([
-      h("div", { class: "row" }, h("h1", { style: "flex:1" }, "Publicaciones"), h("button", { class: "btn sec small", onclick: route }, "Actualizar")),
-      h("div", { class: "tabs" }, FILTERS.map(function (x) { return h("button", { class: x[0] === state.filter ? "active" : "", onclick: function () { state.filter = x[0]; route(); } }, x[1]); })),
+      h("div", { class: "row" }, h("h1", { style: "flex:1" }, "Publicaciones"),
+        h("button", { class: "btn small", onclick: function () { state.composer = { text: "", accounts: [], media: [], mode: "programar", when: "", tiktok: {}, editId: null }; go("publicar"); } }, "+ Nueva"),
+        h("button", { class: "btn sec small", onclick: route }, "Actualizar")),
+      h("div", { class: "tabs" },
+        h("button", { class: !cal ? "active" : "", onclick: function () { state.pubView = "lista"; route(); } }, "Lista"),
+        h("button", { class: cal ? "active" : "", onclick: function () { state.pubView = "calendario"; route(); } }, "Calendario")),
+      cal ? null : h("div", { class: "tabs" }, FILTERS.map(function (x) { return h("button", { class: x[0] === state.filter ? "active" : "", onclick: function () { state.filter = x[0]; route(); } }, x[1]); })),
       list,
     ]);
   }
   function postCard(p) {
-    var hasPending = p.targets.some(function (t) { return t.status === "pending"; });
+    var hasPending = p.targets.some(function (t) { return t.status === "pending" || (t.via === "postiz" && (t.status === "queued" || t.status === "publishing")); });
     var hasFailed = p.targets.some(function (t) { return t.status === "failed"; });
+    var canEdit = !p.targets.some(function (t) { return t.status === "published" || (t.status === "publishing" && t.via !== "postiz"); }) && p.targets.some(function (t) { return ["pending", "queued", "publishing", "failed"].indexOf(t.status) >= 0; });
     async function act(method, url, okMsg) {
       try { await api(method, url); toast(okMsg); route(); } catch (e) { toast(e.message); }
     }
     return h("div", { class: "card" },
       h("div", { class: "row" }, badge(p.status), h("span", { class: "muted" }, fmt(p.scheduled_at)), h("span", { class: "muted" }, "· origen: " + p.source), h("span", { style: "flex:1" }),
+        canEdit ? h("button", { class: "btn sec small", onclick: function () {
+          var b = bogotaParts(p.scheduled_at);
+          var future = new Date(p.scheduled_at).getTime() > Date.now() + 60000;
+          state.composer = { text: p.text, accounts: p.targets.map(function (t) { return t.account_id; }), media: p.media.map(function (m) { return { url: m.url, type: m.type, filename: m.filename }; }), mode: future ? "programar" : "ahora", when: future ? b.local : "", tiktok: (p.options && p.options.tiktok) || {}, editId: p.id };
+          go("publicar");
+        } }, "Editar") : null,
         hasPending ? h("button", { class: "btn sec small", onclick: function () { if (confirm("¿Cancelar los envíos pendientes?")) act("POST", "/api/posts/" + p.id + "/cancel", "Cancelada"); } }, "Cancelar") : null,
         hasFailed ? h("button", { class: "btn sec small", onclick: function () { act("POST", "/api/posts/" + p.id + "/retry", "Reintentando"); } }, "Reintentar") : null,
         h("button", { class: "btn danger small", onclick: function () { if (confirm("¿Borrar este registro? (no borra lo ya publicado en las redes)")) act("DELETE", "/api/posts/" + p.id, "Borrada"); } }, "Borrar")),
       p.text ? h("div", { class: "post-text" }, p.text.length > 400 ? p.text.slice(0, 400) + "…" : p.text) : null,
       p.media.length ? h("div", { class: "chips" }, p.media.map(function (m) { return h("a", { class: "chip", href: m.url, target: "_blank" }, m.type === "image" ? h("img", { src: m.url, alt: "" }) : "🎬", m.type === "image" ? "imagen" : "video"); })) : null,
       p.targets.map(function (t) {
-        return h("div", { class: "target" }, badge(t.status), h("strong", null, prov(t.provider).name), h("span", null, t.account_name),
+        return h("div", { class: "target" }, badge(t.status), h("strong", null, t.via === "postiz" ? "Vía Postiz" : prov(t.provider).name), h("span", null, t.account_name),
           t.url ? h("a", { href: t.url, target: "_blank" }, "Ver publicación") : null,
           t.attempts ? h("span", { class: "muted" }, "intentos: " + t.attempts) : null,
           t.next_attempt_at && t.status === "pending" && t.attempts ? h("span", { class: "muted" }, "próximo intento: " + fmt(t.next_attempt_at)) : null,
@@ -272,41 +355,70 @@
   }
 
   // ---------- cuentas ----------
+  var POSTIZ_NETS = [["facebook", "Facebook"], ["instagram", "Instagram"], ["threads", "Threads"], ["tiktok", "TikTok"], ["youtube", "YouTube"], ["linkedin", "LinkedIn"], ["linkedin-page", "LinkedIn (página)"], ["pinterest", "Pinterest"], ["reddit", "Reddit"], ["gmb", "Google Mi Negocio"]];
+  var DIRECT_NETS = [["bluesky", "Bluesky"], ["telegram", "Telegram"], ["discord", "Discord"], ["mastodon", "Mastodon"], ["slack", "Slack"], ["wordpress", "WordPress"], ["devto", "DEV.to"]];
+  async function loadPostiz() { try { state.postiz = await api("GET", "/api/postiz/status"); } catch (e) { state.postiz = { configurado: false }; } }
+  async function syncPostiz(btn) {
+    if (btn) { btn.disabled = true; btn.textContent = "Sincronizando…"; }
+    try { var r = await api("POST", "/api/postiz/sync"); toast("Postiz: " + r.agregadas + " nuevas, " + r.actualizadas + " actualizadas, " + r.quitadas + " quitadas"); route(); }
+    catch (e) { toast(e.message); if (btn) { btn.disabled = false; btn.textContent = "Sincronizar desde Postiz"; } }
+  }
+  async function connectViaPostiz(net, name, btn) {
+    if (btn) { btn.disabled = true; btn.textContent = "Abriendo…"; }
+    try {
+      var r = await api("POST", "/api/postiz/connect", { network: net });
+      toast("Te llevamos a iniciar sesión en " + name + "…");
+      location.href = r.url;
+    } catch (e) {
+      toast(e.message + " Puedes conectar la red en Postiz y luego sincronizar.");
+      if (btn) { btn.disabled = false; btn.textContent = "Conectar"; }
+    }
+  }
   async function viewCuentas() {
     await loadBase();
-    var connected = state.accounts.map(function (a) {
-      var p = prov(a.provider);
-      var settingsForm = null;
-      if (p.settingsFields && p.settingsFields.length) {
-        var inputs = {};
-        settingsForm = h("div", { class: "row", style: "margin-top:8px" }, p.settingsFields.map(function (f) {
-          inputs[f.key] = h("input", { placeholder: f.label, value: (a.settings && a.settings[f.key]) || "" });
-          return h("div", { style: "flex:1;min-width:180px" }, h("label", null, f.label), inputs[f.key]);
-        }), h("button", { class: "btn sec small", style: "align-self:flex-end", onclick: async function () {
-          var s = {}; Object.keys(inputs).forEach(function (k) { s[k] = inputs[k].value.trim(); });
-          try { await api("PATCH", "/api/accounts/" + a.id, { settings: s }); toast("Guardado"); } catch (e) { toast(e.message); }
-        } }, "Guardar"));
-      }
-      return h("div", { class: "card" }, h("div", { class: "row" }, h("strong", null, p.name), h("span", null, a.name), h("span", { class: "muted" }, a.handle || ""), h("span", { class: "muted" }, "id: " + a.id), h("span", { style: "flex:1" }),
-        h("button", { class: "btn danger small", onclick: async function () { if (!confirm("¿Desconectar " + a.name + "?")) return; await api("DELETE", "/api/accounts/" + a.id); toast("Desconectada"); route(); } }, "Desconectar")), settingsForm);
-    });
+    await loadPostiz();
+    var pz = state.postiz || {};
+    var selected = null;
+    var detail = h("div");
     var form = h("div");
-    var cards = state.providers.map(function (p) {
-      var action;
-      if (p.kind === "oauth") {
-        action = p.configured ? h("a", { class: "btn small", href: "/oauth/start/" + p.id, style: "text-decoration:none;text-align:center" }, "Conectar")
-          : h("div", { class: "muted" }, "Falta configurar en el servidor: " + p.env.join(", "));
+    function tile(net, name, kind) {
+      var mine = state.accounts.filter(function (a) { return accNet(a) === net; });
+      var el = h("button", { class: "nettile", type: "button", onclick: function () { selected = { net: net, name: name, kind: kind }; drawDetail(); } },
+        logo(net, null, 46), h("div", { class: "netname" }, name),
+        mine.length ? h("div", { class: "netcount" }, "✓ " + mine.length + (mine.length > 1 ? " conectadas" : " conectada")) : h("div", { class: "muted", style: "font-size:12px" }, "Sin conectar"));
+      return el;
+    }
+    function drawDetail() {
+      detail.innerHTML = "";
+      if (!selected) return;
+      var s = selected;
+      var body;
+      if (s.kind === "postiz") {
+        body = pz.configurado
+          ? [h("p", { class: "muted" }, "Pulsa «Conectar», inicia sesión en " + s.name + " y acepta. Volverás aquí y la cuenta aparecerá sola."),
+             h("button", { class: "btn", onclick: function (e) { connectViaPostiz(s.net, s.name, e.target); } }, "Conectar " + s.name)]
+          : [h("p", { class: "muted" }, "Postiz no está configurado en el servidor.")];
       } else {
-        action = h("button", { class: "btn small", onclick: function () { showForm(p); } }, "Conectar");
+        var p = prov(s.net);
+        body = [
+          h("p", { class: "muted" }, "Puedes conectarla iniciando sesión a través de Postiz, o con tu propia conexión directa."),
+          pz.configurado ? h("button", { class: "btn", onclick: function (e) { connectViaPostiz(s.net, s.name, e.target); } }, "Conectar con inicio de sesión") : null,
+          h("details", { style: "margin-top:10px" }, h("summary", { class: "muted" }, "Conexión directa (avanzado)"),
+            h("p", { class: "muted" }, p.help),
+            h("button", { class: "btn sec small", onclick: function () { showForm(p); } }, "Usar conexión directa")),
+        ];
       }
-      return h("div", { class: "card prov" }, h("div", { class: "name" }, p.name), h("div", { class: "muted" }, p.help), p.review ? h("details", { class: "muted" }, h("summary", null, "Requisitos de la red"), p.review) : null, action);
-    });
+      detail.appendChild(h("div", { class: "card", style: "border-color:var(--cyan)" },
+        h("div", { class: "row" }, logo(s.net, null, 40), h("h2", { style: "margin:0;flex:1" }, s.name), h("button", { class: "btn sec small", onclick: function () { selected = null; drawDetail(); } }, "Cerrar")),
+        body));
+      detail.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
     function showForm(p) {
       form.innerHTML = "";
       var inputs = {};
       var err = h("div");
       form.appendChild(h("div", { class: "card", style: "border-color:var(--cyan)" },
-        h("h2", { style: "margin-top:0" }, "Conectar " + p.name), h("p", { class: "muted" }, p.help),
+        h("h2", { style: "margin-top:0" }, "Conexión directa: " + p.name), h("p", { class: "muted" }, p.help),
         p.fields.map(function (f) { inputs[f.key] = h("input", { type: f.type === "password" ? "password" : "text", placeholder: f.placeholder || "" }); return [h("label", null, f.label), inputs[f.key]]; }),
         h("div", { class: "row", style: "margin-top:14px" },
           h("button", { class: "btn", onclick: async function (e) {
@@ -318,13 +430,50 @@
           h("button", { class: "btn sec", onclick: function () { form.innerHTML = ""; } }, "Cancelar")), err));
       form.scrollIntoView({ behavior: "smooth" });
     }
+    var connected = state.accounts.map(function (a) {
+      var p = prov(a.provider);
+      var settingsForm = null;
+      var fields = (p.settingsFields || []).slice();
+      if (a.via === "postiz" && a.network === "pinterest") fields.push({ key: "board", label: "Id del tablero de Pinterest" });
+      if (a.via === "postiz" && (a.network === "discord" || a.network === "slack")) fields.push({ key: "channel", label: "Id del canal" });
+      if (a.via === "postiz" && a.network === "reddit") fields.push({ key: "subreddit", label: "Subreddit por defecto" });
+      if (fields.length) {
+        var inputs = {};
+        settingsForm = h("div", { class: "row", style: "margin-top:8px" }, fields.map(function (f) {
+          inputs[f.key] = h("input", { placeholder: f.label, value: (a.settings && a.settings[f.key]) || "" });
+          return h("div", { style: "flex:1;min-width:180px" }, h("label", null, f.label), inputs[f.key]);
+        }), h("button", { class: "btn sec small", style: "align-self:flex-end", onclick: async function () {
+          var st = {}; Object.keys(inputs).forEach(function (k) { st[k] = inputs[k].value.trim(); });
+          try { await api("PATCH", "/api/accounts/" + a.id, { settings: st }); toast("Guardado"); } catch (e) { toast(e.message); }
+        } }, "Guardar"));
+      }
+      return h("div", { class: "card" }, h("div", { class: "row" }, logo(accNet(a), a.avatar, 36), h("strong", null, accNetName(a)), h("span", null, a.name),
+        a.via === "postiz" ? h("span", { class: "via" }, "vía Postiz") : null,
+        a.disabled ? h("span", { class: "badge b-failed" }, "desactivada en Postiz") : null,
+        h("span", { class: "muted" }, a.handle || ""), h("span", { style: "flex:1" }),
+        a.via === "postiz"
+          ? h("a", { class: "btn sec small", href: "https://platform.postiz.com", target: "_blank", rel: "noopener", style: "text-decoration:none" }, "Administrar en Postiz")
+          : h("button", { class: "btn danger small", onclick: async function () { if (!confirm("¿Desconectar " + a.name + "?")) return; await api("DELETE", "/api/accounts/" + a.id); toast("Desconectada"); route(); } }, "Desconectar")), settingsForm);
+    });
+    var other = state.providers.filter(function (p) { return p.id === "prueba" && state.role !== "reviewer"; });
     shell([
-      h("h1", null, "Cuentas conectadas"),
+      h("h1", null, "Cuentas"),
+      h("div", { class: "card" },
+        h("h2", { style: "margin-top:0" }, "Conecta tus redes"),
+        h("p", { class: "muted" }, "Toca una red y luego «Conectar». Solo tienes que iniciar sesión en la red y aceptar; no necesitas claves ni configuraciones."),
+        h("div", { class: "netgrid" }, POSTIZ_NETS.map(function (n) { return tile(n[0], n[1], "postiz"); }), DIRECT_NETS.map(function (n) { return tile(n[0], n[1], "direct"); })),
+        detail),
+      h("div", { class: "card" },
+        h("div", { class: "row" }, h("h2", { style: "margin:0;flex:1" }, "Redes conectadas en Postiz"),
+          h("button", { class: "btn small", onclick: function (e) { syncPostiz(e.target); } }, "Sincronizar desde Postiz"),
+          h("a", { class: "btn sec small", href: "https://platform.postiz.com", target: "_blank", rel: "noopener", style: "text-decoration:none", onclick: function () { awaitingPostiz = true; } }, "Abrir Postiz")),
+        h("p", { class: "muted" }, "Las redes que conectas con los botones de arriba quedan en tu cuenta de Postiz, que ya tiene los permisos aprobados de cada red. El publicador las trae solo y publica a través de Postiz. Si conectas o quitas una red directamente en Postiz, pulsa «Sincronizar desde Postiz»."),
+        pz.ultima_sincronizacion ? h("p", { class: "muted" }, "Última sincronización: " + fmt(pz.ultima_sincronizacion)) : null,
+        pz.ultimo_error ? h("div", { class: "errors" }, "Postiz: " + pz.ultimo_error) : null),
+      h("h2", null, "Cuentas conectadas"),
       connected.length ? connected : h("div", { class: "card muted" }, "Todavía no hay cuentas conectadas."),
       form,
-      h("h2", null, "Agregar una cuenta"),
-      h("div", { class: "grid" }, cards),
-      h("p", { class: "muted" }, "Para las redes con inicio de sesión (Facebook, Instagram, Threads, TikTok, YouTube, LinkedIn, Pinterest, Reddit) usa esta dirección de retorno en la app de desarrollador de cada red: " + state.baseUrl + "/oauth/callback/<red>  (por ejemplo " + state.baseUrl + "/oauth/callback/instagram)."),
+      other.length ? h("details", null, h("summary", { class: "muted" }, "Cuenta de prueba (simulada)"), other.map(function (p) { return h("button", { class: "btn sec small", onclick: function () { showForm(p); } }, "Agregar cuenta de prueba"); })) : null,
     ]);
   }
 
@@ -332,13 +481,32 @@
   async function viewIA() {
     var keys = await api("GET", "/api/keys");
     var mcpUrl = state.baseUrl + "/mcp";
-    var newKeyBox = state.newKey ? h("div", { class: "okbox" }, "Copia tu clave nueva ahora (no se vuelve a mostrar): ", h("strong", null, state.newKey)) : null;
-    state.newKey = null;
+    var claudeCmd = 'claude mcp add --transport http publicador ' + mcpUrl + ' --header "Authorization: Bearer TU_CLAVE"';
+    var newKeyBox = null;
+    if (state.newKey) {
+      var k = state.newKey; state.newKey = null;
+      var shown = false;
+      var val = h("code", { class: "keyval" }, "pk_••••••••••••••••••••••••");
+      var rev = h("button", { class: "btn sec small", type: "button", onclick: function () { shown = !shown; val.textContent = shown ? k : "pk_••••••••••••••••••••••••"; rev.textContent = shown ? "Ocultar" : "Mostrar"; } }, "Mostrar");
+      newKeyBox = h("div", { class: "okbox" }, h("div", null, "Tu clave nueva (solo se muestra al crearla):"), h("div", { class: "row", style: "margin-top:6px" }, val, rev, copyBtn(function () { return k; }, "Copiar clave")));
+    }
     var nameIn = h("input", { placeholder: "Nombre de la clave (p. ej. Claude Code)" });
     shell([
-      h("h1", null, "Conectar Claude Code, Grok u otra IA"),
+      h("h1", null, "Conexión con IA"),
       h("div", { class: "card" },
-        h("h2", { style: "margin-top:0" }, "Claves API"),
+        h("p", null, "Conecta Claude, Grok, Manus u otra IA para que publique y programe por ti. Solo necesitas esta dirección y una clave del publicador."),
+        h("label", null, "Dirección del servidor MCP"),
+        h("div", { class: "row" }, h("code", { class: "keyval", style: "flex:1" }, mcpUrl), copyBtn(function () { return mcpUrl; })),
+        h("label", null, "Autenticación"),
+        h("div", { class: "row" }, h("code", { class: "keyval", style: "flex:1" }, "Authorization: Bearer TU_CLAVE"), copyBtn(function () { return "Authorization: Bearer TU_CLAVE"; })),
+        h("label", null, "Claude Code (pega esto en la terminal, cambiando TU_CLAVE por tu clave):"),
+        h("div", { class: "row" }, h("pre", { style: "flex:1;margin:0" }, claudeCmd), copyBtn(function () { return claudeCmd; })),
+        h("label", null, "Grok y otras IA con conectores MCP remotos:"),
+        h("p", { class: "muted" }, "Agrega un conector MCP personalizado con la dirección de arriba y el encabezado Authorization: Bearer TU_CLAVE. Si solo acepta una URL, usa ", h("code", null, mcpUrl + "?api_key=TU_CLAVE"), "."),
+        h("p", { class: "muted" }, "Herramientas: list_accounts, sync_postiz, create_post, list_posts, get_post, cancel_post, upload_media.")),
+      h("div", { class: "card" },
+        h("h2", { style: "margin-top:0" }, "Claves del publicador"),
+        h("p", { class: "muted" }, "Esta clave solo sirve para conectar IA externas. Por seguridad no se puede volver a ver después de crearla; si la pierdes, crea otra y revoca la anterior."),
         keys.length ? keys.map(function (k) {
           return h("div", { class: "target" }, h("strong", null, k.name), h("span", { class: "muted" }, k.prefix + "…"), h("span", { class: "muted" }, "creada " + fmt(k.created_at)), h("span", { class: "muted" }, k.last_used_at ? "último uso " + fmt(k.last_used_at) : "sin uso"), h("span", { style: "flex:1" }),
             h("button", { class: "btn danger small", onclick: async function () { if (!confirm("¿Revocar esta clave?")) return; await api("DELETE", "/api/keys/" + k.id); route(); } }, "Revocar"));
@@ -346,19 +514,12 @@
         h("div", { class: "row", style: "margin-top:12px" }, h("div", { style: "flex:1;min-width:220px" }, nameIn), h("button", { class: "btn", onclick: async function () {
           var k = await api("POST", "/api/keys", { name: nameIn.value.trim() || "Clave" }); state.newKey = k.key; route();
         } }, "Crear clave")), newKeyBox),
-      h("div", { class: "card" },
-        h("h2", { style: "margin-top:0" }, "Servidor MCP"),
-        h("p", null, "Dirección: ", h("strong", null, mcpUrl), " · autenticación: encabezado Authorization: Bearer TU_CLAVE"),
-        h("p", { class: "muted" }, "Herramientas: list_accounts, create_post, list_posts, get_post, cancel_post, upload_media."),
-        h("label", null, "Claude Code (en la terminal):"),
-        h("pre", null, "claude mcp add --transport http publicador " + mcpUrl + " --header \"Authorization: Bearer TU_CLAVE\""),
-        h("label", null, "Grok / otros clientes MCP remotos:"),
-        h("pre", null, "URL del servidor: " + mcpUrl + "\nEncabezado: Authorization: Bearer TU_CLAVE\n(Si el cliente solo acepta una URL: " + mcpUrl + "?api_key=TU_CLAVE)")),
-      h("div", { class: "card" },
-        h("h2", { style: "margin-top:0" }, "API REST"),
+      h("details", { class: "card" },
+        h("summary", { class: "muted" }, "API REST (avanzado)"),
         h("pre", null, "curl -H \"Authorization: Bearer TU_CLAVE\" " + state.baseUrl + "/api/accounts\n\ncurl -X POST " + state.baseUrl + "/api/posts \\\n  -H \"Authorization: Bearer TU_CLAVE\" -H \"Content-Type: application/json\" \\\n  -d '{\"text\":\"Hola\",\"accountIds\":[\"acc_...\"],\"mediaUrls\":[\"https://.../foto.jpg\"],\"scheduledAt\":\"2026-12-20T10:00\"}'")),
     ]);
   }
+
 
   // ---------- ajustes ----------
   async function viewAjustes() {
@@ -374,6 +535,14 @@
         h("button", { class: "btn sec", onclick: async function () { await api("POST", "/api/logout"); renderLogin(); } }, "Cerrar sesión")),
     ]);
   }
+
+  var awaitingPostiz = false;
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible" && awaitingPostiz) {
+      awaitingPostiz = false;
+      api("POST", "/api/postiz/sync").then(function () { toast("Cuentas sincronizadas desde Postiz"); if (state.view === "cuentas") route(); }).catch(function (e) { toast(e.message); });
+    }
+  });
 
   async function boot() {
     var me = await (await fetch("/api/me", { credentials: "same-origin" })).json();

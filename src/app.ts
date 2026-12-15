@@ -130,7 +130,27 @@ export function createApp(svc: Service, scheduler: Scheduler) {
 
   // ---------- redes y cuentas ----------
   app.get("/api/providers", guard(), (_req, res) => { res.json(svc.listProviders()); });
-  app.get("/api/accounts", guard(), wrap(async (_req, res) => { res.json(await svc.listAccounts()); }));
+  app.get("/api/accounts", guard(), wrap(async (req, res) => { res.json(await svc.listAccounts({ sync: req.query.sync !== "0" })); }));
+
+  // ---------- puente con Postiz ----------
+  app.get("/api/postiz/status", guard(), wrap(async (req, res) => {
+    const st: any = await svc.postiz.status();
+    if (req.query.check === "1") st.comprobacion = await svc.postiz.check();
+    res.json(st);
+  }));
+  app.post("/api/postiz/sync", guard(), wrap(async (_req, res) => { res.json(await svc.postiz.sync()); }));
+  app.post("/api/postiz/connect", guard({ sessionOnly: true }), express.json(), wrap(async (req, res) => {
+    res.json(await svc.postiz.connectLink(String(req.body?.network || "")));
+  }));
+  // Vuelta desde Postiz después de conectar una red: sincroniza y regresa al panel.
+  app.get("/postiz/retorno", wrap(async (_req, res) => {
+    let msg: string, ok = true;
+    try {
+      const r = await svc.postiz.sync();
+      msg = r.agregadas ? "Red conectada desde Postiz. Cuentas nuevas: " + r.agregadas : "Sincronizado con Postiz. Si la red no aparece, pulsa «Sincronizar desde Postiz» en un momento.";
+    } catch (e: any) { ok = false; msg = "Volviste de Postiz, pero no se pudo sincronizar: " + e.message; }
+    res.redirect("/app#cuentas?" + (ok ? "ok=" : "error=") + encodeURIComponent(msg));
+  }));
   app.post("/api/accounts", guard({ sessionOnly: true }), express.json(), wrap(async (req, res) => {
     res.json(await svc.connectWithToken(String(req.body?.provider || ""), req.body?.values || {}));
   }));
@@ -215,6 +235,28 @@ export function createApp(svc: Service, scheduler: Scheduler) {
       return;
     }
     res.status(201).json(post);
+  }));
+  app.patch("/api/posts/:id", guard(), express.json({ limit: "2mb" }), wrap(async (req, res) => {
+    const b = req.body || {};
+    const input: any = {};
+    if (b.text !== undefined) input.text = b.text;
+    if (b.media !== undefined || b.mediaIds || b.media_ids || b.mediaUrls || b.media_urls) {
+      input.media = [
+        ...((b.media || []) as any[]),
+        ...((b.mediaIds || b.media_ids || []) as string[]).map((id) => ({ mediaId: id })),
+        ...((b.mediaUrls || b.media_urls || []) as string[]).map((url) => ({ url })),
+      ];
+    }
+    if (b.scheduledAt !== undefined || b.scheduled_at !== undefined) input.scheduledAt = b.scheduledAt ?? b.scheduled_at;
+    if (b.accountIds || b.account_ids) input.accountIds = b.accountIds || b.account_ids;
+    if (b.options) input.options = b.options;
+    const post = await svc.updatePost(String(req.params.id), input);
+    if (new Date(post.scheduled_at).getTime() <= Date.now() + 1000) {
+      await publishSoon(scheduler);
+      res.json(await svc.getPost(post.id));
+      return;
+    }
+    res.json(post);
   }));
   app.post("/api/posts/:id/cancel", guard(), wrap(async (req, res) => { res.json(await svc.cancelPost(String(req.params.id))); }));
   app.post("/api/posts/:id/retry", guard(), wrap(async (req, res) => {

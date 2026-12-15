@@ -8,6 +8,8 @@ import { ProviderError } from "./providers/types.ts";
 import { graphemeLength } from "./providers/bluesky.ts";
 import { decrypt, encrypt, generateApiKey, newId, sha256 } from "./security.ts";
 import { parseScheduleTime, formatBogota } from "./time.ts";
+import { PostizBridge, POSTIZ_PROVIDER, networkName } from "./postiz-bridge.ts";
+import type { PostizClient } from "./postiz.ts";
 
 export class UserError extends Error {
   status: number;
@@ -42,13 +44,17 @@ export class Service {
   cfg: Config;
   providers: ProviderMap;
   maxUploadBytes: number;
+  postiz: PostizBridge;
 
   constructor(db: Db, cfg: Config, providers: ProviderMap) {
     this.db = db;
     this.cfg = cfg;
     this.providers = providers;
     this.maxUploadBytes = Number(cfg.env.MAX_UPLOAD_MB || 50) * 1024 * 1024;
+    this.postiz = new PostizBridge(this);
   }
+  // Solo para pruebas: reemplaza el cliente de Postiz.
+  setPostizClient(c: PostizClient | null) { this.postiz = new PostizBridge(this, c); }
 
   async init(): Promise<void> {
     await migrate(this.db);
@@ -115,9 +121,22 @@ export class Service {
     let settings: Record<string, string> = {};
     try { settings = JSON.parse(decrypt(this.cfg.encryptionKey, r.credentials)).settings || {}; } catch { /* nada */ }
     const p = this.providers.get(r.provider);
-    return { id: r.id, provider: r.provider, providerName: p?.name || r.provider, name: r.name, handle: r.handle, settings, created_at: r.created_at };
+    const base: any = { id: r.id, provider: r.provider, providerName: p?.name || r.provider, name: r.name, handle: r.handle, settings, created_at: r.created_at };
+    if (r.provider === POSTIZ_PROVIDER) {
+      let c: any = {};
+      try { c = JSON.parse(decrypt(this.cfg.encryptionKey, r.credentials)).credentials || {}; } catch { /* nada */ }
+      base.via = "postiz";
+      base.network = c.network;
+      base.networkName = networkName(c.network || "");
+      base.providerName = base.networkName + " (vía Postiz)";
+      base.avatar = c.picture || null;
+      base.handle = c.profile ? "@" + String(c.profile).replace(/^@/, "") : null;
+      base.disabled = !!c.disabled;
+    }
+    return base;
   }
-  async listAccounts() {
+  async listAccounts(opts: { sync?: boolean } = {}) {
+    if (opts.sync !== false) await this.postiz.syncIfStale();
     const rows = await this.db.query("select * from accounts order by created_at");
     return rows.map((r) => this.publicAccount(r));
   }
@@ -261,12 +280,18 @@ export class Service {
   }
 
   // ---------- publicaciones ----------
-  validate(text: string, media: MediaItem[], accounts: { name: string; provider: string }[]): string[] {
+  validate(text: string, media: MediaItem[], accounts: { name: string; provider: string; credentials?: string }[]): string[] {
     const errors: string[] = [];
     if (!text.trim() && !media.length) errors.push("Escribe un texto o agrega una imagen o video.");
     const videos = media.filter((m) => m.type === "video").length;
     const images = media.length - videos;
     for (const a of accounts) {
+      if (a.provider === POSTIZ_PROVIDER) {
+        let net = "";
+        try { net = JSON.parse(decrypt(this.cfg.encryptionKey, a.credentials || "")).credentials?.network || ""; } catch { /* nada */ }
+        errors.push(...this.postiz.validateNetwork(networkName(net) + " (" + a.name + ", vía Postiz)", net, text, media));
+        continue;
+      }
       const p = this.providers.get(a.provider);
       if (!p) { errors.push(a.name + ": red desconocida"); continue; }
       const L = p.limits;
@@ -286,7 +311,7 @@ export class Service {
     const text = (input.text || "").replace(/\r\n/g, "\n");
     const ids = [...new Set(input.accountIds || [])];
     if (!ids.length) throw new UserError("Elige al menos una cuenta.");
-    const accounts = await this.db.query("select id,provider,name from accounts where id = any($1::text[])", [ids]);
+    const accounts = await this.db.query("select id,provider,name,credentials from accounts where id = any($1::text[])", [ids]);
     const missing = ids.filter((id) => !accounts.find((a) => a.id === id));
     if (missing.length) throw new UserError("Cuentas no encontradas: " + missing.join(", "));
     const media = await this.resolveMedia(input.media || []);
@@ -305,6 +330,8 @@ export class Service {
     for (const a of accounts) {
       await this.db.query("insert into post_targets (id,post_id,account_id,provider,account_name,status) values ($1,$2,$3,$4,$5,'pending')", [newId("tgt_"), postId, a.id, a.provider, a.name]);
     }
+    // Las cuentas de Postiz se entregan a Postiz ya mismo (Postiz se encarga de publicar a la hora programada).
+    if (accounts.some((a) => a.provider === POSTIZ_PROVIDER)) await this.postiz.dispatchPending(postId);
     return this.getPost(postId);
   }
 
@@ -320,16 +347,19 @@ export class Service {
         attempts: t.attempts, next_attempt_at: t.next_attempt_at ? new Date(t.next_attempt_at).toISOString() : null,
         error: t.last_error, remote_id: t.remote_id, url: t.remote_url,
         published_at: t.published_at ? new Date(t.published_at).toISOString() : null,
+        via: t.provider === POSTIZ_PROVIDER ? "postiz" : undefined,
       })),
     };
   }
   async getPost(id: string) {
+    await this.postiz.refreshStatuses();
     const p = await this.db.query("select * from posts where id=$1", [id]);
     if (!p.length) throw new UserError("Publicación no encontrada", 404);
     const t = await this.db.query("select * from post_targets where post_id=$1 order by account_name", [id]);
     return this.shape(p[0], t);
   }
   async listPosts(opts: { status?: string; limit?: number } = {}) {
+    await this.postiz.refreshStatuses();
     const limit = Math.min(Math.max(Number(opts.limit) || 50, 1), 200);
     const statuses = opts.status ? String(opts.status).split(",") : null;
     const posts = statuses
@@ -341,9 +371,12 @@ export class Service {
   }
   async cancelPost(id: string) {
     const post = await this.getPost(id);
-    const pending = post.targets.filter((t) => t.status === "pending");
+    const pending = post.targets.filter((t) => t.status === "pending" || ((t.status === "queued" || t.status === "publishing") && t.via === "postiz"));
     if (!pending.length) throw new UserError("Esta publicación ya no tiene envíos pendientes para cancelar (estado: " + post.status + ").", 409);
-    await this.db.query("update post_targets set status='cancelled' where post_id=$1 and status='pending'", [id]);
+    const rows = await this.db.query("select * from post_targets where post_id=$1 and provider=$2 and status in ('queued','publishing') and remote_id is not null", [id, POSTIZ_PROVIDER]);
+    const problems = await this.postiz.deleteRemote(rows);
+    if (problems.length) throw new UserError("No se pudo cancelar en Postiz: " + problems.join("; "), 502);
+    await this.db.query("update post_targets set status='cancelled' where post_id=$1 and (status='pending' or (provider=$2 and status in ('queued','publishing')))", [id, POSTIZ_PROVIDER]);
     await this.refreshPostStatus(id);
     return this.getPost(id);
   }
@@ -354,9 +387,50 @@ export class Service {
     return this.getPost(id);
   }
   async deletePost(id: string) {
-    const r = await this.db.query("select count(*)::int as n from post_targets where post_id=$1 and status='publishing'", [id]);
+    const r = await this.db.query("select count(*)::int as n from post_targets where post_id=$1 and status='publishing' and provider<>$2", [id, POSTIZ_PROVIDER]);
     if (r[0]?.n) throw new UserError("Se está publicando en este momento; intenta en un minuto.", 409);
+    const remote = await this.db.query("select * from post_targets where post_id=$1 and provider=$2 and status in ('queued','publishing','draft') and remote_id is not null", [id, POSTIZ_PROVIDER]);
+    const problems = await this.postiz.deleteRemote(remote);
+    if (problems.length) throw new UserError("No se pudo borrar en Postiz: " + problems.join("; "), 502);
     await this.db.query("delete from posts where id=$1", [id]);
+  }
+
+
+  // Edita una publicación que todavía no se ha publicado (texto, medios, cuentas u hora).
+  async updatePost(id: string, input: { text?: string; media?: (MediaInput | string)[]; scheduledAt?: string | null; accountIds?: string[]; options?: Record<string, any> }) {
+    const post = await this.getPost(id);
+    const rows = await this.db.query("select * from post_targets where post_id=$1", [id]);
+    if (rows.some((t) => t.status === "published")) throw new UserError("Esta publicación ya se publicó en alguna cuenta; no se puede editar.", 409);
+    if (rows.some((t) => t.status === "publishing" && t.provider !== POSTIZ_PROVIDER)) throw new UserError("Se está publicando en este momento; intenta en un minuto.", 409);
+    if (!rows.some((t) => ["pending", "queued", "publishing", "failed", "draft"].includes(t.status))) throw new UserError("Esta publicación está cancelada; crea una nueva.", 409);
+    const text = (input.text !== undefined ? input.text : post.text).replace(/\r\n/g, "\n");
+    const media = input.media !== undefined ? await this.resolveMedia(input.media) : (post.media as MediaItem[]);
+    const ids = input.accountIds ? [...new Set(input.accountIds)] : [...new Set(rows.map((t) => t.account_id))] as string[];
+    if (!ids.length) throw new UserError("Elige al menos una cuenta.");
+    const accounts = await this.db.query("select id,provider,name,credentials from accounts where id = any($1::text[])", [ids]);
+    const missing = ids.filter((x) => !accounts.find((a) => a.id === x));
+    if (missing.length) throw new UserError("Cuentas no encontradas: " + missing.join(", "));
+    const errors = this.validate(text, media, accounts);
+    const options = input.options && typeof input.options === "object" ? { ...post.options, ...input.options } : post.options;
+    if (errors.length) throw new UserError("La publicación no cumple los requisitos", 400, errors);
+    const now = new Date();
+    let when: Date;
+    if (input.scheduledAt === undefined) when = new Date(post.scheduled_at);
+    else { try { when = parseScheduleTime(input.scheduledAt, now); } catch (e: any) { throw new UserError(e.message); } }
+    if (when.getTime() > now.getTime() + 366 * 86400000) throw new UserError("Solo se puede programar hasta un año adelante.");
+    if (when.getTime() < now.getTime()) when = now;
+    // Lo que ya estaba en Postiz se borra allí y se vuelve a enviar con los datos nuevos.
+    const remote = rows.filter((t) => t.provider === POSTIZ_PROVIDER && t.remote_id && ["queued", "publishing", "draft"].includes(t.status));
+    const problems = await this.postiz.deleteRemote(remote);
+    if (problems.length) throw new UserError("No se pudo actualizar en Postiz: " + problems.join("; "), 502);
+    await this.db.query("update posts set text=$2, media=$3, scheduled_at=$4, options=$5, updated_at=now() where id=$1", [id, text, JSON.stringify(media), when, JSON.stringify(options || {})]);
+    await this.db.query("delete from post_targets where post_id=$1", [id]);
+    for (const a of accounts) {
+      await this.db.query("insert into post_targets (id,post_id,account_id,provider,account_name,status) values ($1,$2,$3,$4,$5,'pending')", [newId("tgt_"), id, a.id, a.provider, a.name]);
+    }
+    if (accounts.some((a) => a.provider === POSTIZ_PROVIDER)) await this.postiz.dispatchPending(id);
+    await this.refreshPostStatus(id);
+    return this.getPost(id);
   }
 
   async refreshPostStatus(postId: string) {
@@ -365,7 +439,8 @@ export class Service {
     const active = t.filter((x) => x.status !== "cancelled");
     let status: string;
     if (!active.length) status = "cancelled";
-    else if (count("pending") || count("publishing")) status = active.some((x) => x.attempts > 0 || x.status === "published") ? "publishing" : "scheduled";
+    else if (count("pending") || count("publishing") || count("queued")) status = count("queued") && !count("pending") && !count("publishing") ? "scheduled" : active.some((x) => x.attempts > 0 || x.status === "published" || x.status === "queued") ? "publishing" : "scheduled";
+    else if (count("draft") && count("draft") === active.length) status = "draft";
     else if (count("published") === active.length) status = "published";
     else if (count("published")) status = "partial";
     else status = "failed";
